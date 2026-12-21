@@ -16,6 +16,21 @@ final class SessionTimeline {
         /// false when the segment had no sidecar and the span was
         /// reconstructed from file timestamps (crash-interrupted segment).
         let signed: Bool
+        /// Wall-clock seconds of footage the segment should contain but
+        /// doesn't — frames lost to a camera stall *inside* the segment
+        /// (no rotation happened, so no inter-segment gap was detected).
+        /// 0 when the sidecar has no fps to compare against or the count
+        /// is within tolerance. 0 for unsigned fallback spans.
+        let droppedSeconds: TimeInterval
+
+        init(start: Date, end: Date, segment: URL, signed: Bool,
+             droppedSeconds: TimeInterval = 0) {
+            self.start = start
+            self.end = end
+            self.segment = segment
+            self.signed = signed
+            self.droppedSeconds = droppedSeconds
+        }
 
         var duration: TimeInterval { end.timeIntervalSince(start) }
     }
@@ -45,6 +60,15 @@ final class SessionTimeline {
     static let minFallbackSpan: TimeInterval = 5
     /// Inter-segment silence below this isn't a gap (normal rotation overhead).
     static let gapThreshold: TimeInterval = 30
+    /// Shortfall below this many frames isn't a drop — it's the fixed
+    /// per-segment cost of writer warm-up and first/last-frame timing.
+    /// Deliberately absolute, not proportional: frame shortfall in a healthy
+    /// segment doesn't scale with segment length, and a percentage margin
+    /// would swallow multi-minute stalls in long (hourly) segments.
+    static let minMissingFrames = 6.0
+    /// Internal stall must cost at least this much footage to be reported —
+    /// below it the clip plays seamlessly enough not to matter.
+    static let minDroppedSeconds: TimeInterval = 5
 
     let session: URL
     let mode: RecordingStore.RecordMode
@@ -63,17 +87,40 @@ final class SessionTimeline {
         spans.reduce(0) { $0 + $1.duration }
     }
 
+    /// Sum of intra-segment stall time across the session (for the summary row).
+    var totalDropped: TimeInterval {
+        spans.reduce(0) { $0 + $1.droppedSeconds }
+    }
+
     // MARK: Build
+
+    /// Frames lost to a stall inside a segment, as wall-clock seconds.
+    ///
+    /// PTS can't catch this: buffers carry camera-clock timestamps, so after
+    /// a stall + watchdog restart the first/last PTS still bracket the whole
+    /// wall-clock span — only the *count* is short. The sidecar's `fps` (the
+    /// rate the pipeline throttled to) says how many frames the span should
+    /// hold; `frames` says how many it got. Old sidecars (no `fps`) and
+    /// unsigned fallback spans report 0 — nothing to compare against.
+    private static func droppedSeconds(in record: SegmentRecord, duration: TimeInterval) -> TimeInterval {
+        guard let fps = record.fps, fps > 0, duration >= minFallbackSpan else { return 0 }
+        let missing = duration * fps - Double(record.frames)
+        guard missing >= minMissingFrames else { return 0 }
+        let dropped = min(missing / fps, duration)
+        return dropped >= minDroppedSeconds ? dropped : 0
+    }
 
     static func build(from session: URL) -> SessionTimeline {
         var spans: [Span] = []
         for segment in RecordingStore.shared.segments(in: session) {
             if let sidecar = SegmentRecord.loadSidecar(for: segment),
                sidecar.record.endWallClock > sidecar.record.startWallClock {
+                let duration = sidecar.record.endWallClock.timeIntervalSince(sidecar.record.startWallClock)
                 spans.append(Span(start: sidecar.record.startWallClock,
                                   end: sidecar.record.endWallClock,
                                   segment: segment,
-                                  signed: true))
+                                  signed: true,
+                                  droppedSeconds: droppedSeconds(in: sidecar.record, duration: duration)))
             } else if let attributes = try? FileManager.default.attributesOfItem(atPath: segment.path),
                       let created = attributes[.creationDate] as? Date,
                       let modified = attributes[.modificationDate] as? Date,

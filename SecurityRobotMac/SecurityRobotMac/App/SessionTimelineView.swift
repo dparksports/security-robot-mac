@@ -51,11 +51,11 @@ struct SessionTimelineView: View {
         ForEach(timeline.spans, id: \.segment) { span in
             let startX = x(for: span.start, width: width)
             let spanWidth = max(x(for: span.end, width: width) - startX, 2)
-            RoundedRectangle(cornerRadius: 2)
-                .fill(Self.blockColor(integrity(span.segment)))
-                .frame(width: spanWidth, height: 20)
-                .offset(x: startX, y: 22)
-                .help("\(span.segment.lastPathComponent) · \(Self.duration(span.duration))\(span.signed ? "" : " · unsigned")")
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(Self.blockColor(integrity(span.segment)))
+                    .frame(width: spanWidth, height: 20)
+                    .offset(x: startX, y: 22)
+                    .help(Self.spanHelp(span))
         }
     }
 
@@ -116,6 +116,16 @@ struct SessionTimelineView: View {
 
     private func x(for date: Date, width: CGFloat) -> CGFloat {
         CGFloat(timeline.fraction(for: date)) * width
+    }
+
+    /// Segment block tooltip: length, integrity provenance, and internal
+    /// stall time (frame-count shortfall the scrubber can't show as a gap
+    /// because the file itself is continuous).
+    static func spanHelp(_ span: SessionTimeline.Span) -> String {
+        var text = "\(span.segment.lastPathComponent) · \(duration(span.duration))"
+        if !span.signed { text += " · unsigned" }
+        if span.droppedSeconds > 0 { text += " · ≈\(duration(span.droppedSeconds)) dropped inside (stall)" }
+        return text
     }
 
     static func blockColor(_ status: Verifier.IntegrityStatus?) -> Color {

@@ -128,6 +128,7 @@ struct RecordingsView: View {
             Text("\(SessionTimelineView.duration(timeline.totalRecorded)) recorded")
             Text("· \(timeline.events.count) event\(timeline.events.count == 1 ? "" : "s")")
             gapSummary(timeline)
+            droppedSummary(timeline)
             if timeline.mode == .events {
                 Text("· camera off between events is by design")
                     .font(.caption2)
@@ -147,6 +148,15 @@ struct RecordingsView: View {
         let sleepGaps = timeline.gaps.filter { $0.cause != nil }.count
         let causeNote = sleepGaps > 0 ? " (\(sleepGaps) from system sleep)" : ""
         return Text("· \(timeline.gaps.count) gap\(timeline.gaps.count == 1 ? "" : "s")\(causeNote)")
+            .foregroundStyle(Color.orange)
+    }
+
+    /// Internal-stall total, styled like the gap summary so a user reading
+    /// "no gaps" isn't misled by time a stall ate inside one file.
+    private func droppedSummary(_ timeline: SessionTimeline) -> Text? {
+        guard timeline.totalDropped >= SessionTimeline.minDroppedSeconds else { return nil }
+        let affected = timeline.spans.filter { $0.droppedSeconds > 0 }.count
+        return Text("· ≈\(SessionTimelineView.duration(timeline.totalDropped)) dropped in \(affected) segment\(affected == 1 ? "" : "s") (stalls)")
             .foregroundStyle(Color.orange)
     }
 
@@ -174,6 +184,11 @@ struct RecordingsView: View {
                      + RecordingStore.bytesDescription(fileSize(of: span.segment)))
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                if span.droppedSeconds > 0 {
+                    Text("≈\(SessionTimelineView.duration(span.droppedSeconds)) dropped inside (camera stall)")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
             }
             Spacer()
             Button {

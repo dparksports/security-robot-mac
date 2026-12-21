@@ -35,6 +35,7 @@ enum IntegrityService {
                             endWallClock: Date,
                             firstPTS: CMTime,
                             lastPTS: CMTime,
+                            captureFPS: Double? = nil,
                             key: IntegrityKey = .shared,
                             manifest: ManifestWriter?) -> SegmentRecord? {
         guard let sha256 = hashFile(at: url),
@@ -53,6 +54,7 @@ enum IntegrityService {
             ptsStart: firstPTS.isValid ? CMTimeGetSeconds(firstPTS) : 0,
             ptsEnd: lastPTS.isValid ? CMTimeGetSeconds(lastPTS) : 0,
             frames: frames,
+            fps: captureFPS,
             keyFingerprint: key.publicKeyFingerprint,
             algorithm: key.algorithmName
         )

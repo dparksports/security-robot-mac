@@ -512,6 +512,7 @@ final class CapturePipeline: NSObject, ObservableObject {
         let videoInput = videoWriterInput
         let audioInput = audioWriterInput
         let frames = framesThisSegment
+        let captureFPS = Double(activeFPS)
         let startWall = segmentStartWallClock ?? Date()
         let firstPTS = firstAppendedPTS
         let lastPTS = lastAppendedPTS
@@ -550,6 +551,7 @@ final class CapturePipeline: NSObject, ObservableObject {
                         endWallClock: Date(),
                         firstPTS: firstPTS,
                         lastPTS: lastPTS,
+                        captureFPS: captureFPS,
                         manifest: self.manifest
                     )
                 }

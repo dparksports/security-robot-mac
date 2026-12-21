@@ -12,6 +12,13 @@ struct SegmentRecord: Codable, Equatable {
     let ptsStart: Double
     let ptsEnd: Double
     let frames: Int
+    /// Capture fps the segment was written at (from the pipeline's active
+    /// throttle). Optional so sidecars signed before this field existed
+    /// still decode — and canonical re-encoding omits the key, so their
+    /// signatures verify unchanged. The timeline uses it to detect frames
+    /// lost to stalls *inside* a segment (no rotation happened, so no
+    /// inter-segment gap fires).
+    let fps: Double?
     let keyFingerprint: String
     let algorithm: String
 }
