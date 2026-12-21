@@ -16,6 +16,7 @@ struct SettingsSheet: View {
         NavigationStack {
             Form {
                 detectionSection
+                nightSection
                 armingSection
                 alarmSection
                 recordingSection
@@ -86,6 +87,31 @@ struct SettingsSheet: View {
                 Text("60 s").tag(60)
                 Text("120 s").tag(120)
             }
+        }
+    }
+
+    // MARK: Night capture
+
+    /// IR night capture: opt-in because it requires an external 850 nm
+    /// illuminator — the Mac camera's fixed filter passes 850 nm dimly and
+    /// blocks the covert 940 nm band almost entirely. Settings are only
+    /// reachable while disarmed, so changes apply at the next arm; the live
+    /// night-check diagnosis runs on the Status tab while armed.
+    private var nightSection: some View {
+        Section("Night capture (IR)") {
+            Toggle("Infrared night capture", isOn: Binding(
+                get: { RecordingStore.shared.irNightMode },
+                set: { newValue in
+                    RecordingStore.shared.irNightMode = newValue
+                    if newValue { AlarmController.shared.requestAuthorization() }
+                }))
+
+            Text("For monitoring a driveway or yard at night with an external 850 nm infrared LED illuminator aimed at the scene. While armed, auto white balance is frozen and frames are recorded as brightened grayscale with adaptive digital gain — event photos and phone pushes included. The more IR light reaches the driveway, the cleaner the picture: aim the illuminator off the camera axis so the near edge doesn't blow out.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text("While armed, the Status tab shows a live night check that verifies your illuminator setup and its scene-brightness reading — use it to aim the light. Takes effect the next time you arm; a notification confirms when night capture is on.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
     }
 

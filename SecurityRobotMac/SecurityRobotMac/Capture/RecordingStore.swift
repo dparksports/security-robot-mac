@@ -19,6 +19,7 @@ final class RecordingStore {
     static let motionThresholdKey = "securityrobotmac.motionThreshold"
     static let personConfidenceKey = "securityrobotmac.personConfidence"
     static let armedFPSKey = "securityrobotmac.armedFPS"
+    static let irNightModeKey = "securityrobotmac.irNightMode"
 
     enum RecordMode: String, CaseIterable, Identifiable {
         case events      // record a clip on person/motion/sound trigger
@@ -107,6 +108,15 @@ final class RecordingStore {
     var armedFPS: Int {
         get { UserDefaults.standard.object(forKey: Self.armedFPSKey) as? Int ?? 2 }
         set { UserDefaults.standard.set(newValue, forKey: Self.armedFPSKey) }
+    }
+
+    /// Infrared night capture: armed sessions record brightened grayscale
+    /// via an external 850 nm IR illuminator (custom exposure + frozen WB +
+    /// gamma/grayscale tonemap; see `IRNight.swift` and CapturePipeline).
+    /// Off by default — it needs the external hardware to produce anything.
+    var irNightMode: Bool {
+        get { UserDefaults.standard.bool(forKey: Self.irNightModeKey) }
+        set { UserDefaults.standard.set(newValue, forKey: Self.irNightModeKey) }
     }
 
     // MARK: Sessions

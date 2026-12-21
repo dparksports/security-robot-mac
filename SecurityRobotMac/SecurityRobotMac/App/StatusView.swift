@@ -27,6 +27,9 @@ struct StatusView: View {
                     sleepInterruptionCard(interruption)
                 }
                 stateCard
+                if pipeline.irNightActive {
+                    irNightCard
+                }
                 detectionCard
                 eventCard
             }
@@ -129,6 +132,14 @@ struct StatusView: View {
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
                         .background(Capsule().fill(Color.secondary.opacity(0.15)))
+                    if pipeline.irNightActive {
+                        Label("IR", systemImage: "moon.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.indigo)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(Color.indigo.opacity(0.15)))
+                    }
                     if arming.state == .armed && network.blocked {
                         Label("network gated", systemImage: "network.slash")
                             .font(.caption)
@@ -193,6 +204,41 @@ struct StatusView: View {
                 .font(.callout)
             }
             .padding(6)
+        }
+    }
+
+    // MARK: IR night capture
+
+    /// Visible while armed with IR night capture on: tells the user the
+    /// grayscale look is expected, surfaces the live night-check diagnosis
+    /// (illuminator wavelength/power/aim verification), and shows scene
+    /// brightness so the illuminator can be aimed from this screen instead
+    /// of a guess and a trip outside.
+    private var irNightCard: some View {
+        GroupBox {
+            HStack(spacing: 10) {
+                Image(systemName: "moon.haze.fill")
+                    .font(.title2)
+                    .foregroundStyle(.indigo)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Infrared night capture active")
+                        .font(.headline)
+                    Text("Recording brightened grayscale from your IR illuminator — clips and detection photos are grayscale by design.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    if let check = pipeline.irNightCheck {
+                        Label(check.message,
+                              systemImage: check.isHealthy ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(check.isHealthy ? Color.green : Color.orange)
+                    }
+                    Text("Scene brightness: \(Int(pipeline.irSceneBrightness))%")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(6)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 

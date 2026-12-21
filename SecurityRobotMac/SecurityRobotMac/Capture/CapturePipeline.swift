@@ -40,6 +40,12 @@ final class CapturePipeline: NSObject, ObservableObject {
     @Published private(set) var soundDB: Double = Double(SoundMeter.silence)
     @Published private(set) var armed = false
 
+    // IR night capture (see IRNight.swift) — badge on the Status tab plus
+    // the live scene readout and night-check diagnosis while armed.
+    @Published private(set) var irNightActive = false
+    @Published private(set) var irSceneBrightness: Double = 0 // % of raw luma
+    @Published private(set) var irNightCheck: IRNightCheck?
+
     let session = AVCaptureSession()
 
     // MARK: Queues and non-UI state
@@ -70,6 +76,13 @@ final class CapturePipeline: NSObject, ObservableObject {
     private var segmentStartWallClock: Date?
     private var framesThisSegment = 0
     private var lastAppendedWallClock: Date?
+
+    // IR night capture state (video queue only; set from the session queue
+    // via async blocks in applyNightCaptureSettings)
+    private var nightTonemapWanted = false
+    private var nightGainInitialized = false
+    private var nightDigitalGain: Float = 1
+    private var lastNightGainAt = Date.distantPast
 
     /// Continuous-mode request (video queue). Events mode toggles clipWanted.
     private var continuousWanted = false
@@ -208,6 +221,7 @@ final class CapturePipeline: NSObject, ObservableObject {
             self.micAvailable = self.audioDeviceInput != nil
         }
         applyFrameDuration(activeFPS)
+        applyNightCaptureSettings(RecordingStore.shared.irNightMode)
         startWatchdog()
         Logger.capture.info("Capture session running (\(self.activeFPS) fps target)")
     }
@@ -254,6 +268,57 @@ final class CapturePipeline: NSObject, ObservableObject {
         }
     }
 
+    // MARK: IR night capture
+
+    /// Max digital gain the tonemap may apply to reach the target brightness.
+    /// Above this the night scene is genuinely under-illuminated and the
+    /// night check tells the user to add IR power instead of amplifying
+    /// noise forever.
+    static let maxNightGain: Float = 8
+
+    /// Applies (or restores) the camera-side night settings. Runs on the
+    /// session queue; arming paths pass `RecordingStore.shared.irNightMode`,
+    /// disarm always passes false so daylight sessions aren't stuck with the
+    /// night modes. macOS has no custom-exposure API (the duration/ISO APIs
+    /// are iOS-only), so exposure stays on the camera's automatic AE and the
+    /// dark-scene compensation is the software tonemap's adaptive gain. The
+    /// one hardware change: freeze white balance — AWB hunts on infrared's
+    /// false colors, making recorded clips pulse green/purple.
+    private func applyNightCaptureSettings(_ wanted: Bool) {
+        guard let device = videoDeviceInput?.device else { return }
+        if wanted {
+            do {
+                try device.lockForConfiguration()
+                defer { device.unlockForConfiguration() }
+                if device.isWhiteBalanceModeSupported(.locked) {
+                    device.whiteBalanceMode = .locked
+                } else {
+                    Logger.capture.warning("IR night capture: locked white balance unsupported — AWB stays")
+                }
+            } catch {
+                Logger.capture.error("IR night capture config failed: \(error.localizedDescription, privacy: .public)")
+                videoQueue.async { self.nightTonemapWanted = false }
+                return
+            }
+        } else {
+            do {
+                try device.lockForConfiguration()
+                defer { device.unlockForConfiguration() }
+                if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) {
+                    device.whiteBalanceMode = .continuousAutoWhiteBalance
+                }
+            } catch {
+                Logger.capture.warning("White balance restore failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+        videoQueue.async {
+            self.nightTonemapWanted = wanted
+            self.nightGainInitialized = false
+            if !wanted { self.lastNightGainAt = .distantPast }
+        }
+        Logger.capture.info("IR night capture \(wanted ? "applied" : "off — auto white balance restored")")
+    }
+
     // MARK: Arming (main thread, called by ArmingController)
 
     func beginArmedSession() {
@@ -270,11 +335,22 @@ final class CapturePipeline: NSObject, ObservableObject {
 
         setTargetFPS(Int32(RecordingStore.shared.armedFPS))
 
+        // IR night capture: badge + "enabled" notification fire at arm time
+        // so the user always knows grayscale IR recording is on; the device
+        // config happens on the session queue below.
+        let nightWanted = RecordingStore.shared.irNightMode && cameraPermissionGranted
+        irNightActive = nightWanted
+        if nightWanted {
+            IRNightNotifier.notifyEnabled()
+            Logger.capture.info("Armed session starts with IR night capture")
+        }
+
         sessionQueue.async { [weak self] in
             guard let self else { return }
             if self.sessionConfigured {
                 self.session.startRunning()
                 self.applyFrameDuration(self.activeFPS)
+                self.applyNightCaptureSettings(RecordingStore.shared.irNightMode)
                 Logger.capture.info("Capture session resumed (\(self.activeFPS) fps)")
             } else {
                 self.buildSession(hasCameraPermission: self.cameraPermissionGranted,
@@ -296,6 +372,9 @@ final class CapturePipeline: NSObject, ObservableObject {
         isRecording = false
         currentSegmentName = "—"
         personBoxes = []
+        irNightActive = false
+        irSceneBrightness = 0
+        irNightCheck = nil
 
         videoQueue.async { [weak self] in
             guard let self else { return }
@@ -310,6 +389,7 @@ final class CapturePipeline: NSObject, ObservableObject {
         sessionQueue.async { [weak self] in
             guard let self else { return }
             self.session.stopRunning()
+            self.applyNightCaptureSettings(false)
             DispatchQueue.main.async {
                 self.cameraAvailable = false
             }
@@ -658,6 +738,15 @@ extension CapturePipeline: AVCaptureVideoDataOutputSampleBufferDelegate,
             }
         }
 
+        // IR night capture: the gain loop samples and the tonemap runs after
+        // detection, so trigger math is unaffected; everything downstream —
+        // event thumbnails, alarm/push photos, the encoder — sees the
+        // brightened grayscale version.
+        if nightTonemapWanted {
+            updateNightGainIfNeeded(on: pixelBuffer, now: now)
+            IRTonemap.apply(to: pixelBuffer, gain: nightDigitalGain)
+        }
+
         if let kind = triggeredKind {
             handleTrigger(kind: kind, score: triggeredScore,
                           pixelBuffer: pixelBuffer, now: now,
@@ -719,6 +808,51 @@ extension CapturePipeline: AVCaptureVideoDataOutputSampleBufferDelegate,
             if clipOpen || continuousWanted {
                 beginSegment(at: pts)
             }
+        }
+    }
+
+    // MARK: IR night gain loop (video queue)
+
+    /// Target raw-frame luma the adaptive gain steers the tonemap toward —
+    /// the level that grades "ok" in the night check.
+    private static let nightTargetLuma: Float = 115
+
+    /// At most every 0.5 s, read the raw frame's luminance and step the
+    /// tonemap's digital gain toward the target — up when the scene is dark
+    /// (bounded at maxNightGain so pure noise isn't amplified forever), back
+    /// to 1 when it saturates (headlights, the illuminator too close).
+    /// macOS's AE keeps hardware exposure; this loop is the software
+    /// exposure compensation on top. Steps are bounded ×1.3 per tick so the
+    /// image never pumps visibly. Also publishes the Status tab's scene
+    /// brightness + night-check diagnosis.
+    private func updateNightGainIfNeeded(on pixelBuffer: CVPixelBuffer, now: Date) {
+        if !nightGainInitialized {
+            nightGainInitialized = true
+            nightDigitalGain = 1
+        }
+        guard now.timeIntervalSince(lastNightGainAt) >= 0.5 else { return }
+        lastNightGainAt = now
+
+        let stats = IRTonemap.sampleStats(of: pixelBuffer)
+        DispatchQueue.main.async {
+            self.irSceneBrightness = (stats.meanLuma / 255 * 100).rounded()
+            self.irNightCheck = IRNightCheck.grade(meanLuma: stats.meanLuma,
+                                                   saturatedFraction: stats.saturatedFraction)
+        }
+
+        let desired: Float
+        if stats.saturatedFraction > 0.05 {
+            desired = 1 // scene already blown out — don't amplify
+        } else if stats.meanLuma > 0.5 {
+            desired = min(Self.maxNightGain,
+                          max(1, Self.nightTargetLuma / Float(stats.meanLuma)))
+        } else {
+            desired = Self.maxNightGain // effectively nothing on the sensor
+        }
+        if desired > nightDigitalGain {
+            nightDigitalGain = min(desired, nightDigitalGain * 1.3)
+        } else if desired < nightDigitalGain {
+            nightDigitalGain = max(desired, nightDigitalGain / 1.3)
         }
     }
 
