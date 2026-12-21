@@ -65,6 +65,17 @@ run "bash -n build_app.sh" bash -n SecurityRobotMac/build_app.sh
 # Python: compile without executing
 for f in *.py; do run "py_compile $f" python3 -I -m py_compile "$f"; done
 
+# Detection tools: import cleanly, and the frame analyzer's synthetic self-test
+# (both need the venv's numpy; a fresh clone without one reports SKIP)
+PY=".venv/bin/python"
+if [ -x "$PY" ] && "$PY" -c "import numpy" >/dev/null 2>&1; then
+  run "import detection tools" "$PY" -c "import detect_intrusion, detect_gaps, scene_scan, session_player"
+  run "scene_scan selftest" "$PY" scene_scan.py --selftest
+else
+  echo "=== import detection tools ... SKIP (no .venv with numpy)"
+  echo "=== scene_scan selftest ... SKIP (no .venv with numpy)"
+fi
+
 rm -rf __pycache__
 
 if [ "$fail" -eq 0 ]; then

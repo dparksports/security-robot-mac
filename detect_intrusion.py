@@ -15,10 +15,18 @@ Security sessions (sound-triggered clips + continuous audio):
    grouped into correlated intrusion events
 
 Timelapse recordings (--timelapse, camera running continuously):
-5. Background subtraction: each sampled frame is compared against the pixelwise
-   median frame (the empty scene); sustained deviations become presence events
+5. Frame-by-frame analysis (scene_scan.py): every frame is decoded at a small
+   analysis resolution — the recorder writes about one per second — and
+   scored in three lanes: activity (movement between consecutive frames,
+   presence against a rolling background), lighting (lights on/off, brightness
+   steps, a light in an otherwise dark room, bursts of saturated pixels such
+   as headlights, runs of pure black), and visibility (the share of frames too
+   dark to see). Event times follow the wall clock burned into the frames
+   where a recording's own timeline has fallen behind it. Without numpy this
+   falls back to one frame every --tl-interval seconds.
 
-Generates an interactive HTML dashboard with thumbnails.
+Generates an interactive HTML dashboard with thumbnails, and a machine-readable
+events file next to it (<report>.json) that session_player.py reads.
 
 Usage:
     source .venv/bin/activate
@@ -35,6 +43,7 @@ import subprocess
 import tempfile
 import shutil
 import statistics
+import bisect
 from datetime import datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -52,6 +61,20 @@ try:
 except ImportError:
     HAS_PIL = False
     print("⚠️  Pillow not found — thumbnail generation disabled")
+
+# The frame-by-frame timelapse analysis needs numpy; without it the timelapse
+# path falls back to the older one-frame-in-N sampling further down.
+if HAS_NUMPY:
+    from scene_scan import (
+        ACTIVITY_KINDS,
+        DEFAULT_WIDTH as TL_DEFAULT_WIDTH,
+        KIND_LABELS,
+        analyze_scene,
+        on_the_clock,
+    )
+else:
+    ACTIVITY_KINDS, KIND_LABELS, analyze_scene = (), {}, None
+    TL_DEFAULT_WIDTH = 320
 
 
 # ── Configuration ──
@@ -71,9 +94,17 @@ FRAMES_TO_SAMPLE = 12         # frames per trigger video to analyze
 AUDIO_EVENT_DB = -35.0        # audio above this level counts as a loud event
 MAX_WORKERS = 4               # parallel video analysis threads
 THUMBNAIL_SIZE = (320, 180)   # thumbnail dimensions
+DARK_THUMBNAIL_LUMA = 40      # mean brightness under which a thumbnail is brightened for viewing
 CLUSTER_WINDOW = 300.0        # flagged clips within this window group into one event
-TL_FRAME_INTERVAL = 30.0      # seconds between sampled frames in timelapse analysis
-TL_MAX_FRAMES = 600           # cap on frames sampled from one timelapse file
+TL_FRAME_INTERVAL = 1.0       # seconds between analyzed timelapse frames: 1 = every frame
+TL_MAX_FRAMES = 600           # cap on frames sampled from one timelapse file (pure-Python fallback)
+TL_CHART_BARS = 300           # bars drawn per file in the report's deviation chart
+TL_THUMBNAIL_CAP = 40         # event cards (and thumbnails) shown per file
+
+# How lighting events are presented in the report
+LIGHT_ICONS = {"light_on": "💡", "light_off": "🌑", "brightness_up": "🔆", "brightness_down": "🔅",
+               "saturated": "🚗", "no_picture": "⛔", "light_in_dark": "🔦", "exposure_change": "📷"}
+LIGHT_TAGS = {"saturated": "tag-size", "no_picture": "tag-dark", "light_in_dark": "tag-motion"}
 
 
 def _parse_media_timestamp(filename, prefix):
@@ -230,14 +261,18 @@ def compute_motion_score(frames):
     return overall, (max(presence_scores) if presence_scores else 0.0), movement
 
 
-def extract_thumbnail(video_path, output_path, timestamp=None):
-    """Extract a single thumbnail from a video."""
+def extract_thumbnail(video_path, output_path, timestamp=None, brighten=False):
+    """Extract a single thumbnail from a video.
+
+    `brighten` lifts the shadows of a night frame so that what is in it can be
+    made out — for looking at, not for judging how bright the moment was."""
     t = timestamp or 5.0  # default to 5 seconds in
     cmd = [
         FFMPEG, "-v", "quiet",
         "-ss", f"{t:.2f}",
         "-i", video_path,
         "-vframes", "1",
+        "-vf", "eq=gamma=2.6:contrast=1.25" if brighten else "null",
         "-s", f"{THUMBNAIL_SIZE[0]}x{THUMBNAIL_SIZE[1]}",
         "-q:v", "3",
         output_path
@@ -291,6 +326,12 @@ def find_loud_periods(audio_path):
     info = run_ffprobe(audio_path, "-show_format")
     duration = float(info.get("format", {}).get("duration", 0))
     if duration <= 0:
+        return []
+    # A recording with no audio track is not one long loud period: with no stream
+    # there is no silence to detect either, and "everything between the silences"
+    # would be the whole file.
+    streams = run_ffprobe(audio_path, "-show_streams").get("streams", [])
+    if not any(stream.get("codec_type") == "audio" for stream in streams):
         return []
     silences = parse_silencedetect(analyze_audio_levels(audio_path))
     # Loud periods are the gaps between silence intervals
@@ -464,19 +505,30 @@ def analyze_session(session_path, thumbnails_dir, do_motion=True):
 
 
 class TimelapseAnalysis:
-    """Result of background-subtraction analysis of one continuous timelapse recording."""
+    """Result of frame-by-frame analysis of one continuous timelapse recording."""
     def __init__(self, path):
         self.path = path
         self.filename = os.path.basename(path)
         self.start_time = _parse_media_timestamp(self.filename, "timelapse_")
         self.duration = 0.0
-        self.frames_sampled = 0
-        self.frame_times = []       # relative seconds of each sampled frame
-        self.scores = []            # % pixels differing from the background, per frame
+        self.frames_sampled = 0       # frames analyzed (one per `interval` seconds)
+        self.frames_decoded = 0       # frames decoded from the file (every frame when numpy is available)
+        self.frame_times = []         # relative seconds of each analyzed frame
+        self.scores = []              # activity per analyzed frame: % of the frame moving or differing
+        self.movement = []            # % of the frame changing per step
+        self.luma = []                # mean brightness per analyzed frame
+        self.dark_frames = 0          # analyzed frames too dark to see in
+        self.analysis_size = (0, 0)   # (width, height) frames were analyzed at
         self.max_score = 0.0
         self.sampling_note = ""
-        self.flagged_segments = []  # dicts: start, end, score, thumbnail_path
-        self.sound_events = []      # dicts: start, end (offsets) + wall_start, wall_end
+        self.flagged_segments = []    # activity events: dicts with kind, start, end, score, detail, thumbnail_path
+        self.light_events = []        # lighting events: same shape
+        self.sound_events = []        # dicts: start, end (offsets) + wall_start, wall_end
+
+    @property
+    def dark_share(self):
+        """Fraction of analyzed frames too dark for anything to be seen."""
+        return self.dark_frames / self.frames_sampled if self.frames_sampled else 0.0
 
 
 def compute_background_scores(frames):
@@ -524,13 +576,14 @@ def find_persistent_segments(times, scores, threshold):
     return segments
 
 
-def analyze_timelapse(path, thumbnails_dir, interval=TL_FRAME_INTERVAL, analyze_audio=True):
+def analyze_timelapse(path, thumbnails_dir, interval=TL_FRAME_INTERVAL, analyze_audio=True,
+                      width=TL_DEFAULT_WIDTH):
     """
-    Background-subtraction analysis of a continuous timelapse recording.
-    Frames are sampled every `interval` seconds; sustained deviations from the
-    empty-scene background are flagged as presence events. The recording's own
-    audio track is scanned for loud periods (sound events) unless
-    analyze_audio is False.
+    Frame-by-frame analysis of a continuous timelapse recording (scene_scan.py):
+    activity, lighting and visibility are scored on every frame. The recording's
+    own audio track is scanned for loud periods (sound events) unless
+    analyze_audio is False. Without numpy, falls back to sampling one frame
+    every `interval` seconds against a whole-file median background.
     """
     tl = TimelapseAnalysis(path)
     info = run_ffprobe(path, "-show_format")
@@ -548,9 +601,71 @@ def analyze_timelapse(path, thumbnails_dir, interval=TL_FRAME_INTERVAL, analyze_
                 event["wall_end"] = tl.start_time + timedelta(seconds=e)
             tl.sound_events.append(event)
 
+    if HAS_NUMPY:
+        _analyze_timelapse_dense(tl, path, thumbnails_dir, interval, width)
+    else:
+        _analyze_timelapse_sampled(tl, path, thumbnails_dir, interval)
+    return tl
+
+
+def _attach_thumbnail(tl, event, thumbnails_dir, tag):
+    """Put a frame of the event under it, if one can be extracted — the busiest
+    or brightest one shows the most. It is fetched by its place in the file, which
+    is not its time when the file's own clock has drifted (scene_scan.clock_offsets).
+    A frame too dark to make out is brightened for the thumbnail, and said so."""
+    moment = event.get("seek", event.get("peak", event["start"]))
+    thumb_name = f"tl_{tl.filename.replace('.mov', '')}_{tag}_{event['start']:.0f}s.jpg"
+    thumb_path = os.path.join(thumbnails_dir, thumb_name)
+    peak = event.get("peak", event["start"])
+    index = min(bisect.bisect_left(tl.frame_times, peak), max(len(tl.luma) - 1, 0))
+    dark = bool(tl.luma) and tl.luma[index] < DARK_THUMBNAIL_LUMA
+    if extract_thumbnail(tl.path, thumb_path, timestamp=moment, brighten=dark):
+        event["thumbnail_path"] = thumb_path
+        event["brightened"] = dark
+
+
+def _analyze_timelapse_dense(tl, path, thumbnails_dir, interval, width):
+    """Every frame, scored in three lanes (see scene_scan.analyze_scene)."""
+    try:
+        scene = analyze_scene(path, FFMPEG, FFPROBE, width=width, step=max(interval, 1.0),
+                              threshold=MOTION_THRESHOLD)
+    except (RuntimeError, subprocess.TimeoutExpired, OSError) as error:
+        tl.sampling_note = f"frame analysis failed: {error}"
+        return
+    tl.duration = scene.duration or tl.duration
+    tl.frames_decoded = scene.frames_decoded
+    tl.frames_sampled = scene.frames_analyzed
+    tl.frame_times = scene.times
+    tl.scores = scene.scores
+    tl.movement = scene.movement
+    tl.luma = scene.luma
+    tl.dark_frames = scene.dark_frames
+    tl.analysis_size = scene.analysis_size
+    tl.max_score = max(tl.scores, default=0.0)
+    tl.sampling_note = scene.sampling_note
+    if scene.clock_offsets:
+        # The audio track keeps the file's own time; the wall clock moved on without it
+        for event in tl.sound_events:
+            if tl.start_time:
+                start, end = on_the_clock([event["start"], event["end"]], scene.clock_offsets)
+                event["wall_start"] = tl.start_time + timedelta(seconds=start)
+                event["wall_end"] = tl.start_time + timedelta(seconds=end)
+    for index, event in enumerate(scene.events):
+        entry = {"kind": event["kind"], "start": event["start"], "end": event["end"],
+                 "peak": event["peak"], "score": event["score"], "detail": event["detail"],
+                 "thumbnail_path": None, "brightened": False}
+        activity = event["kind"] in ACTIVITY_KINDS
+        if index < TL_THUMBNAIL_CAP:
+            _attach_thumbnail(tl, entry, thumbnails_dir, "a" if activity else "l")
+        (tl.flagged_segments if activity else tl.light_events).append(entry)
+
+
+def _analyze_timelapse_sampled(tl, path, thumbnails_dir, interval):
+    """Fallback without numpy: one frame every `interval` seconds against the
+    whole-file median background — presence only, no lighting or visibility lane."""
     count = int(tl.duration // interval)
     if count < 2:
-        return tl
+        return
     if count > TL_MAX_FRAMES:
         count = TL_MAX_FRAMES
         interval = tl.duration / (count + 1)
@@ -587,16 +702,14 @@ def analyze_timelapse(path, thumbnails_dir, interval=TL_FRAME_INTERVAL, analyze_
         shutil.rmtree(tmpdir, ignore_errors=True)
 
     tl.frame_times = times
-    tl.frames_sampled = len(frames)
+    tl.frames_decoded = tl.frames_sampled = len(frames)
     tl.scores = compute_background_scores(frames)
     tl.max_score = max(tl.scores, default=0.0)
 
     for start, end, score in find_persistent_segments(times, tl.scores, MOTION_THRESHOLD):
-        segment = {"start": start, "end": end, "score": score, "thumbnail_path": None}
-        thumb_name = f"tl_{tl.filename.replace('.mov', '')}_{start:.0f}s.jpg"
-        thumb_path = os.path.join(thumbnails_dir, thumb_name)
-        if extract_thumbnail(path, thumb_path, timestamp=start):
-            segment["thumbnail_path"] = thumb_path
+        segment = {"kind": "presence", "start": start, "end": end, "score": score,
+                   "detail": f"deviation {score:.1f}%", "thumbnail_path": None}
+        _attach_thumbnail(tl, segment, thumbnails_dir, "a")
         tl.flagged_segments.append(segment)
     return tl
 
@@ -645,72 +758,116 @@ def build_intrusion_events_html(sessions):
     return html
 
 
+def bucket_peak(values, limit):
+    """At most `limit` entries: the peak of each bucket of consecutive values."""
+    if len(values) <= limit:
+        return values
+    size = -(-len(values) // limit)
+    return [max(values[index:index + size]) for index in range(0, len(values), size)]
+
+
 def build_timelapse_html(timelapses, output_path):
-    """HTML for timelapse background-subtraction results."""
+    """HTML for the frame-by-frame timelapse analysis: activity, lighting, visibility."""
     html = """
   <!-- Timelapse Analysis -->
-  <div class="section-header">🎬 Timelapse Background-Subtraction Analysis</div>
+  <div class="section-header">🎬 Timelapse Analysis — every frame</div>
 """
+    report_dir = os.path.dirname(output_path)
     for tl in timelapses:
         dur_str = f"{tl.duration / 3600:.1f} h" if tl.duration >= 3600 else f"{tl.duration / 60:.1f} min"
+        step = ((tl.frame_times[-1] - tl.frame_times[0]) / (len(tl.frame_times) - 1)
+                if len(tl.frame_times) > 1 else 1.0)
+        how = (f"{tl.frames_sampled:,} frames analyzed at {tl.analysis_size[0]}×{tl.analysis_size[1]}"
+               + (" — every frame" if step <= 1.1 else f" — one every {step:.0f} s"))
         note = f" · {tl.sampling_note}" if tl.sampling_note else ""
+        dark_pct = tl.dark_share * 100
+        dark_tag = (f'<span class="tag tag-dark">🌑 {dark_pct:.0f}% too dark to see</span>'
+                    if dark_pct >= 1 else "")
         sound_note = f" · 🔊 {len(tl.sound_events)} sound events" if tl.sound_events else ""
-        badge = (f'<span class="status-badge badge-alert">⚠️ {len(tl.flagged_segments)} EVENTS</span>'
-                 if tl.flagged_segments else '<span class="status-badge badge-clear">✅ CLEAR</span>')
+
+        # What a dark night can show: anything lit, or the camera going blind
+        striking = [e for e in tl.light_events if e["kind"] in ("saturated", "no_picture", "light_in_dark")]
+        if tl.flagged_segments or striking:
+            badge = (f'<span class="status-badge badge-alert">⚠️ '
+                     f'{len(tl.flagged_segments) + len(striking)} EVENTS</span>')
+        elif dark_pct >= 90:
+            badge = '<span class="status-badge badge-dark">🌙 BLIND</span>'
+        elif tl.light_events:
+            badge = f'<span class="status-badge badge-light">💡 {len(tl.light_events)} LIGHTING</span>'
+        else:
+            badge = '<span class="status-badge badge-clear">✅ CLEAR</span>'
+
+        def clock(seconds):
+            return ((tl.start_time + timedelta(seconds=seconds)).strftime("%b %d, %Y %H:%M:%S")
+                    if tl.start_time else f"t={seconds:.0f}s")
+
         html += f"""
   <div style="margin:16px 0;">
     <div style="font-size:0.85rem; font-weight:600; margin-bottom:8px; color:var(--text-secondary);">
-      {tl.filename} &nbsp;·&nbsp; {dur_str} &nbsp;·&nbsp; {tl.frames_sampled} frames sampled{note}{sound_note}
-      {badge}
+      {tl.filename} &nbsp;·&nbsp; {dur_str} &nbsp;·&nbsp; {how}{note}{sound_note}
+      {badge} {dark_tag}
     </div>
     <div class="chart-container">
       <div class="legend">
-        <span><span class="legend-dot" style="background:var(--accent);"></span>Background deviation</span>
-        <span><span class="legend-dot" style="background:var(--danger);"></span>Presence event</span>
+        <span><span class="legend-dot" style="background:var(--accent);"></span>Activity (movement or presence)</span>
+        <span><span class="legend-dot" style="background:var(--danger);"></span>Event</span>
       </div>
       <div class="bar-chart">
 """
+        bars = bucket_peak(tl.scores, TL_CHART_BARS)
+        bucket = len(tl.scores) / max(len(bars), 1)
         max_score = max(tl.max_score, MOTION_THRESHOLD)
-        for t, score in zip(tl.frame_times, tl.scores):
-            flagged = score > MOTION_THRESHOLD
+        for index, score in enumerate(bars):
             height_pct = (score / max_score * 100) if max_score > 0 else 0
-            bar_class = "bar flagged-bar" if flagged else "bar"
-            tooltip = f"t={t:.0f}s | deviation {score:.1f}%"
-            html += f'        <div class="{bar_class}" style="height:{max(height_pct, 1):.1f}%;" data-tooltip="{tooltip}"></div>\n'
+            bar_class = "bar flagged-bar" if score > MOTION_THRESHOLD else "bar"
+            tooltip = f"{clock(index * bucket * step)} | activity {score:.1f}%"
+            html += (f'        <div class="{bar_class}" style="height:{max(height_pct, 1):.1f}%;" '
+                     f'data-tooltip="{tooltip}"></div>\n')
         html += f"""
       </div>
       <div class="chart-label">
-        <span>0s</span>
-        <span>{tl.duration:.0f}s</span>
+        <span>{clock(0)}</span>
+        <span>{clock(tl.frame_times[-1]) if tl.frame_times else clock(tl.duration)}</span>
       </div>
     </div>
   </div>
 """
-        if tl.flagged_segments:
+        cards = [(event, "🔴", f'<span class="tag tag-motion">{KIND_LABELS.get(event["kind"], "Activity")} '
+                               f'{event["score"]:.1f}%</span>')
+                 for event in tl.flagged_segments]
+        cards += [(event, LIGHT_ICONS.get(event["kind"], "💡"),
+                   f'<span class="tag {LIGHT_TAGS.get(event["kind"], "tag-light")}">'
+                   f'{KIND_LABELS.get(event["kind"], event["kind"])} · {event["detail"]}</span>')
+                  for event in tl.light_events]
+        cards.sort(key=lambda card: card[0]["start"])
+        if cards:
             html += '    <div class="flagged-grid" style="margin-top:-8px;">\n'
-            for seg in tl.flagged_segments:
-                abs_start = (tl.start_time + timedelta(seconds=seg["start"])
-                             if tl.start_time else None)
-                time_str = (abs_start.strftime("%b %d, %Y %H:%M:%S") if abs_start
-                            else f"t={seg['start']:.0f}s")
-                if seg["thumbnail_path"] and os.path.exists(seg["thumbnail_path"]):
-                    thumb_rel = os.path.relpath(seg["thumbnail_path"], os.path.dirname(output_path))
+            for event, icon, tag in cards[:TL_THUMBNAIL_CAP]:
+                if event.get("thumbnail_path") and os.path.exists(event["thumbnail_path"]):
+                    thumb_rel = os.path.relpath(event["thumbnail_path"], report_dir)
                     img_html = f'<img class="thumb" src="{thumb_rel}" alt="Thumbnail" loading="lazy">'
                 else:
                     img_html = '<div class="no-thumb">📹</div>'
+                span = event["end"] - event["start"]
+                when = (f"⏱ {event['start']:.0f}s–{event['end']:.0f}s ({span:.0f}s)"
+                        if span >= 1 else f"⏱ {event['start']:.0f}s")
+                brightened = " · thumbnail brightened to see by" if event.get("brightened") else ""
                 html += f"""
       <div class="flagged-card">
         {img_html}
         <div class="info">
-          <div class="filename">🎬 {time_str}</div>
+          <div class="filename">{icon} {clock(event["start"])}</div>
           <div class="session-name">{tl.filename}</div>
-          <div class="tags"><span class="tag tag-motion">🔴 Presence {seg['score']:.1f}%</span></div>
+          <div class="tags">{tag}</div>
           <div class="meta">
-            <span class="meta-item">⏱ {seg['start']:.0f}s–{seg['end']:.0f}s</span>
+            <span class="meta-item">{when}{brightened}</span>
           </div>
         </div>
       </div>
 """
+            if len(cards) > TL_THUMBNAIL_CAP:
+                html += (f'      <div style="padding:12px; color:var(--text-muted); font-size:0.8rem;">'
+                         f'… {len(cards) - TL_THUMBNAIL_CAP} more event(s) in the events file</div>\n')
             html += "    </div>\n"
 
         # Sound events from the recording's own audio track
@@ -741,13 +898,16 @@ def generate_html_report(sessions, timelapses, output_path, thumbnails_dir):
     audio_confirmed = sum(1 for s in sessions for v in s.flagged_videos
                           if v.audio_correlated)
     total_tl_segments = sum(len(t.flagged_segments) for t in timelapses)
+    total_tl_lighting = sum(len(t.light_events) for t in timelapses)
     total_tl_frames = sum(t.frames_sampled for t in timelapses)
+    dark_frames = sum(t.dark_frames for t in timelapses)
+    dark_pct = dark_frames / total_tl_frames * 100 if total_tl_frames else 0.0
 
     timelapse_card = f"""
     <div class="summary-card card-flagged">
       <div class="label">🎬 Timelapse Events</div>
       <div class="value">{total_tl_segments}</div>
-      <div class="detail">{total_tl_frames:,} frames analyzed across {len(timelapses)} recording(s)</div>
+      <div class="detail">{total_tl_frames:,} frames · 💡 {total_tl_lighting} lighting · 🌑 {dark_pct:.0f}% too dark to see</div>
     </div>""" if timelapses else ""
 
     # Collect all flagged videos across sessions for the timeline
@@ -1031,6 +1191,18 @@ def generate_html_report(sessions, timelapses, output_path, thumbnails_dir):
     border: 1px solid rgba(59,130,246,0.2);
   }}
 
+  .tag-light {{
+    background: rgba(192,132,252,0.15);
+    color: #d8b4fe;
+    border: 1px solid rgba(192,132,252,0.2);
+  }}
+
+  .tag-dark {{
+    background: rgba(148,163,184,0.15);
+    color: #cbd5e1;
+    border: 1px solid rgba(148,163,184,0.25);
+  }}
+
   .flagged-card .meta {{
     display: flex;
     gap: 16px;
@@ -1110,6 +1282,16 @@ def generate_html_report(sessions, timelapses, output_path, thumbnails_dir):
   .badge-alert {{
     background: rgba(239,68,68,0.12);
     color: #fca5a5;
+  }}
+
+  .badge-light {{
+    background: rgba(192,132,252,0.12);
+    color: #d8b4fe;
+  }}
+
+  .badge-dark {{
+    background: rgba(148,163,184,0.12);
+    color: #cbd5e1;
   }}
 
   /* Timeline */
@@ -1530,11 +1712,16 @@ def generate_html_report(sessions, timelapses, output_path, thumbnails_dir):
         </div>
       </div>
       <div>
-        <div style="font-weight:600; margin-bottom:8px; color:#c084fc;">🎬 Timelapse Background Subtraction</div>
+        <div style="font-weight:600; margin-bottom:8px; color:#c084fc;">🎬 Timelapse: every frame, three lanes</div>
         <div style="font-size:0.85rem; color:var(--text-secondary); line-height:1.6;">
-          Continuous timelapse recordings are sampled every """ + f"{TL_FRAME_INTERVAL:.0f}" + """s. Each frame is
-          compared against the pixelwise median frame (the empty scene);
-          sustained deviations across consecutive samples become presence events.
+          Continuous timelapse recordings are decoded frame by frame at a small analysis size
+          (the recorder writes about one frame per second, so nothing shorter than a second can hide).
+          <b>Activity</b>: pixels changing between consecutive frames (movement) or differing from a
+          rolling background (presence); a lone frame counts only if it is large.
+          <b>Lighting</b>: lights on and off, brightness steps, short bursts of saturated pixels
+          (headlights, a torch), runs of pure black. Dawn and dusk are lighting events, not objects.
+          <b>Visibility</b>: the share of frames too dark to see — a quiet night means little if the
+          camera was blind.
         </div>
       </div>
     </div>
@@ -1565,6 +1752,49 @@ function filterEvents(type) {
     return output_path
 
 
+def write_events_json(sessions, timelapses, output_path):
+    """Machine-readable companion to the HTML report: every recording and every
+    event with wall-clock times. session_player.py reads it to pin events on
+    its timeline."""
+    recordings, events = [], []
+
+    def add(when, **fields):
+        if when:
+            events.append({"start": when.isoformat(timespec="milliseconds"), **fields})
+
+    for tl in timelapses:
+        recordings.append({
+            "file": tl.filename,
+            "start": tl.start_time.isoformat(timespec="seconds") if tl.start_time else None,
+            "duration": round(tl.duration, 3),
+            "frames": tl.frames_sampled,
+            "dark_fraction": round(tl.dark_share, 3),
+        })
+        if not tl.start_time:
+            continue
+        for event in tl.flagged_segments + tl.light_events:
+            fields = dict(kind=event["kind"], file=tl.filename, score=round(event["score"], 1), detail=event["detail"],
+                          end=(tl.start_time + timedelta(seconds=event["end"])).isoformat(timespec="milliseconds"))
+            if "peak" in event:                 # the frame a player should open the event on
+                fields["peak"] = (tl.start_time + timedelta(seconds=event["peak"])).isoformat(timespec="milliseconds")
+            add(tl.start_time + timedelta(seconds=event["start"]), **fields)
+        for event in tl.sound_events:
+            add(event["wall_start"], kind="sound", file=tl.filename, score=0.0, detail="loud period",
+                end=event["wall_end"].isoformat(timespec="milliseconds"))
+    for session in sessions:
+        for video in session.flagged_videos:
+            add(video.timestamp, kind="trigger", file=video.filename,
+                score=round(video.motion_score, 1), detail="; ".join(video.flag_reasons) or "flagged",
+                end=(video.timestamp + timedelta(seconds=video.duration)).isoformat(timespec="milliseconds"))
+
+    events.sort(key=lambda event: event["start"])
+    payload = {"generated": datetime.now().isoformat(timespec="seconds"),
+               "recordings": recordings, "events": events}
+    with open(output_path, "w") as handle:
+        json.dump(payload, handle, indent=1)
+    return output_path
+
+
 def main():
     import argparse
     # CLI overrides of module thresholds (main runs as __main__, so `global`
@@ -1573,10 +1803,13 @@ def main():
     parser = argparse.ArgumentParser(description="Security Recording Intrusion Detector")
     parser.add_argument("--sessions", nargs="*", help="Specific session dirs to analyze")
     parser.add_argument("--timelapse", nargs="+", metavar="MOV",
-                        help="Continuous timelapse recording(s) to analyze via background subtraction")
+                        help="Continuous timelapse recording(s) to analyze frame by frame")
     parser.add_argument("--tl-interval", type=float, default=TL_FRAME_INTERVAL,
-                        help=f"Seconds between sampled frames for timelapse analysis "
-                             f"(default: {TL_FRAME_INTERVAL})")
+                        help=f"Seconds between analyzed timelapse frames; 1 = every frame "
+                             f"(default: {TL_FRAME_INTERVAL:g})")
+    parser.add_argument("--tl-width", type=int, default=TL_DEFAULT_WIDTH, metavar="PX",
+                        help=f"Width frames are analyzed at, height following the video "
+                             f"(default: {TL_DEFAULT_WIDTH})")
     parser.add_argument("--threshold", type=float, default=MOTION_THRESHOLD,
                         help=f"Motion detection threshold (default: {MOTION_THRESHOLD})")
     parser.add_argument("--size-threshold", type=float, default=SIZE_ANOMALY_PCT,
@@ -1655,16 +1888,34 @@ def main():
     for tl_path in timelapse_files:
         print(f"\n🎬 Timelapse: {tl_path}")
         tl = analyze_timelapse(tl_path, thumbnails_dir, interval=args.tl_interval,
-                               analyze_audio=not args.no_audio)
+                               analyze_audio=not args.no_audio, width=args.tl_width)
         timelapses.append(tl)
+
+        def when(seconds):
+            return ((tl.start_time + timedelta(seconds=seconds)).strftime("%H:%M:%S")
+                    if tl.start_time else f"t={seconds:.0f}s")
+
         if tl.flagged_segments:
-            print(f"  🚨 {len(tl.flagged_segments)} presence event(s):")
-            for seg in tl.flagged_segments:
-                print(f"     → t={seg['start']:.0f}s–{seg['end']:.0f}s "
-                      f"(deviation {seg['score']:.1f}%)")
+            print(f"  🚨 {len(tl.flagged_segments)} activity event(s):")
+            for seg in tl.flagged_segments[:15]:
+                print(f"     → {when(seg['start'])}  {KIND_LABELS.get(seg['kind'], 'Activity')} "
+                      f"{seg['score']:.1f}%  ({seg['detail']})")
+            if len(tl.flagged_segments) > 15:
+                print(f"     … and {len(tl.flagged_segments) - 15} more (see report)")
         else:
-            print(f"  ✅ No sustained deviations from the background "
-                  f"(max {tl.max_score:.1f}%, {tl.frames_sampled} frames sampled)")
+            print(f"  ✅ No activity (peak {tl.max_score:.1f}%, {tl.frames_sampled:,} frames analyzed)")
+        if tl.light_events:
+            print(f"  💡 {len(tl.light_events)} lighting event(s):")
+            for ev in tl.light_events[:15]:
+                print(f"     → {when(ev['start'])}  {LIGHT_ICONS.get(ev['kind'], '💡')} "
+                      f"{KIND_LABELS.get(ev['kind'], ev['kind'])} · {ev['detail']}")
+            if len(tl.light_events) > 15:
+                print(f"     … and {len(tl.light_events) - 15} more (see report)")
+        if tl.dark_share >= 0.5:
+            print(f"  🌑 {tl.dark_share * 100:.0f}% of frames are too dark to see — "
+                  f"nothing in them could have been seen")
+        if tl.sampling_note:
+            print(f"  ℹ️  {tl.sampling_note}")
         if tl.sound_events:
             print(f"  🔊 {len(tl.sound_events)} sound event(s):")
             for ev in tl.sound_events[:15]:
@@ -1681,18 +1932,26 @@ def main():
     print(f"\n📊 Generating report...")
     output_path = generate_html_report(sessions, timelapses, args.output, thumbnails_dir)
     print(f"✅ Report saved: {output_path}")
+    events_path = write_events_json(sessions, timelapses, os.path.splitext(args.output)[0] + ".json")
+    print(f"✅ Events saved: {events_path}")
 
     # Print summary
     total_flagged = sum(len(s.flagged_videos) for s in sessions)
     total_videos = sum(len(s.videos) for s in sessions)
     total_events = sum(len(s.intrusion_events) for s in sessions)
     total_tl_segments = sum(len(t.flagged_segments) for t in timelapses)
+    total_tl_lighting = sum(len(t.light_events) for t in timelapses)
     print(f"\n{'='*50}")
     print(f"📊 Summary: {total_flagged} flagged / {total_videos} trigger recordings "
           f"({total_events} correlated events)")
     if timelapses:
-        print(f"🎬 Timelapse: {total_tl_segments} presence event(s) across "
-              f"{len(timelapses)} recording(s)")
+        print(f"🎬 Timelapse: {total_tl_segments} activity and {total_tl_lighting} lighting "
+              f"event(s) across {len(timelapses)} recording(s)")
+        frames = sum(t.frames_sampled for t in timelapses)
+        dark = sum(t.dark_frames for t in timelapses)
+        if frames and dark / frames >= 0.5:
+            print(f"🌑 {dark / frames * 100:.0f}% of the timelapse footage was too dark to see — "
+                  f"no events there means nothing was visible, not that nothing happened")
     if total_flagged or total_tl_segments:
         print(f"⚠️  Review the flagged events in the report!")
     else:

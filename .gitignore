@@ -25,9 +25,11 @@ recovery_log*.txt
 intrusion_report.html
 intrusion_thumbnails/
 coverage_report.html
+night_playback/
 timelapse_session_*.log
 *.m4a
 *.mov
+*.mp4
 *.json
 
 # Binaries and archives

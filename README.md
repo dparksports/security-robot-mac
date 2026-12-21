@@ -152,8 +152,11 @@ After any recording session, this single command sets up everything it needs (FF
 ./detect.sh latest             # only the newest security session (or timelapse)
 ./detect.sh --gaps-only        # coverage/watermark report only
 ./detect.sh --no-gaps          # intrusion report only
+./detect.sh --play --serve     # … and a scrubbable video per recording run (see Session player)
 ./detect.sh --threshold 20     # other flags pass through to detect_intrusion.py
 ```
+
+Events are also written to `intrusion_report.json` beside the report, for the [session player](#session-player-the-whole-run-as-one-video) and for anything else that wants them.
 
 For a double-clickable version, open `detect_events.command` in Finder — it runs `detect.sh` in a Terminal window and keeps it open so you can read the summary.
 
@@ -183,9 +186,18 @@ Each trigger clip is scored with three signals, then clustered:
 
 ```bash
 .venv/bin/python detect_intrusion.py --timelapse timelapse_YYYY-MM-DD_HH-MM-SS.mov
+.venv/bin/python detect_intrusion.py --timelapse timelapse_*.mov      # a whole run, every file
 ```
 
-Frames are sampled every 30s and compared against the pixelwise **median frame** (the empty scene). Sustained deviations across consecutive samples — with single-sample flickers (auto-exposure, light changes) filtered out — are reported as presence events with timestamps and thumbnails.
+**Every frame is analyzed.** The recorder writes about one a second; keeping one in thirty (the older method) could not see anything shorter than half a minute. Each frame is reduced to 320 px wide — enough for person-sized change, and a long recording is streamed to disk rather than shrunk further — and scored in three lanes:
+
+- **Activity** — *movement* (pixels changing between consecutive frames) and *presence* (pixels differing from a rolling background of the empty scene). A burst counts when it lasts a couple of frames or is large in one, and bursts a few seconds apart are one event. In a lit scene, a lasting difference that nothing moved into is reported as an *exposure change* — the camera's exposure or the light shifting — not as someone standing there; in a dark one it is a light.
+- **Lighting** — lights on and off, brightness steps, saturated bursts (headlights, a torch), runs of pure black (camera covered or off), and a **light in an otherwise dark room**: the one thing a camera can see at night, reported as one event from the first frame the room brightens to the last lit one.
+- **Visibility** — the share of frames too dark to see in. It is printed with the results because "no events" on a blind camera means nothing was visible, not that nothing happened; an infrared illuminator is what fixes that.
+
+Each event's thumbnail is taken from its most informative frame (the busiest of a movement, the brightest of a light). A frame too dark to make out is brightened for the thumbnail and the card says so — it is for looking at, not for judging how bright the moment was. The thresholds live at the top of `scene_scan.py`, which also holds synthetic self-tests: `python3 scene_scan.py --selftest`.
+
+**Times follow the frames.** The recorder burns the wall clock into every frame, and the analyzer reads it back — two frames per recording, with the same reader as `detect_gaps.py --decode` (it needs the glyph templates described under [Watermark verification](#watermark-verification-reading-the-wall-clock-back---decode); without them the file's own timeline is used). A healthy recording agrees to within a second or two. One from the recorder before it wrote real timestamps was stamped at a fixed 1 fps while capturing slightly slower, so its own timeline fell 21 minutes behind over a single night; for such a file, event times follow the clock on its frames and the report says so. Where the reader cannot make out the stamp (white digits on a pale wall), later times are flagged as less certain.
 
 The recording's own audio track is also scanned for loud periods and reported as **🔊 sound events** with wall-clock times (derived from the filename start time), alongside the presence events in the CLI summary and the HTML dashboard.
 
@@ -197,13 +209,32 @@ The recording's own audio track is also scanned for loud periods and reported as
 | `--size-threshold <pct>` | `12` | File-size anomaly % (audio-corroborated only) |
 | `--cluster-window <sec>` | `300` | Gap below which flagged clips form one event |
 | `--timelapse <mov...>` | — | Continuous timelapse files to analyze |
-| `--tl-interval <sec>` | `30` | Sampling interval for timelapse analysis |
+| `--tl-interval <sec>` | `1` | Keep one frame per N seconds (`1` = every frame) |
+| `--tl-width <px>` | `320` | Width frames are reduced to before scoring |
 | `--no-audio` | — | Skip the sound-event scan of timelapse audio tracks |
 | `--sessions <dir...>` | auto | Specific `security_*` folders |
 | `--no-motion` | — | Skip frame analysis (file-size/audio only) |
-| `--output <html>` | `intrusion_report.html` | Report path |
+| `--output <html>` | `intrusion_report.html` | Report path (events go to the matching `.json`) |
 
 Both modes can be combined in one report. The output is an HTML dashboard with summary cards, thumbnails for every flagged event, filterable event lists, per-session file-size timelines, and the timelapse deviation chart.
+
+### Session player: the whole run as one video
+
+A run is dozens of 15-minute files. `session_player.py` joins them into one scrubbable video with a timeline bar for the whole run: what was recorded, where the gaps are, and when events happened.
+
+```bash
+.venv/bin/python session_player.py                    # every timelapse_*.mov here, one player per run
+.venv/bin/python session_player.py --serve --open     # … and open the latest run's player in the browser
+.venv/bin/python session_player.py --quality original # lossless full-resolution copy
+./detect.sh --play --serve                            # detect first, then build the players
+```
+
+- **Lossless.** Every recording shares one encoding, so the files are joined without re-encoding (`-c copy`): every frame is the recorded one. `--quality original` keeps that full-resolution copy; the default, `--quality proxy`, re-encodes a small 480 px copy that is still one keyframe a second, so seeking is instant.
+- **Gaps are shown, not skipped.** Where the recorder was down for 30 s or more (`--gap-threshold`), a black clip with a red border fills the hole, so the bar stays true to wall-clock time and "no footage" cannot be mistaken for "a dark room". That holds for recordings from the earlier recorder too, whose own timeline ran behind the wall clock: the bar spreads them over the time they really covered, and the page says so.
+- **Events on the bar.** Events from the detector (`--events intrusion_report.json`, written by every run) are pinned on the bar and listed beside it; click one to jump to its busiest or brightest second. *Skip gaps* and *Activity only* play the night through without the empty parts.
+- **Keyboard.** `Space` play/pause · `←`/`→` 1 s (`Shift`: 60 s) · `↑`/`↓` or `[`/`]` previous/next event · `A` activity only · `G` skip gaps · `Home`/`End` start/end of the run.
+
+Each run gets its own folder under `night_playback/` (ignored by git), named by when it started — recordings more than an hour apart (`--run-gap`) are separate runs, so a folder holding several nights gets one player per night. A run's folder holds the video, `session.json` (the timeline as stitched) and `session_player.html`. Open the page directly to play, or pass `--serve` — a browser can only seek through a video it loads over HTTP, so `--serve` starts one on `127.0.0.1:8765` and opens the latest run there. The recordings themselves are never modified; each video is a derived copy, rebuilt only when the set of recordings changes (`--force` to rebuild anyway).
 
 ## Coverage Gaps & Watermark Integrity
 

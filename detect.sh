@@ -5,12 +5,15 @@
 # numpy+pillow), then runs:
 #   - detect_intrusion.py  → movement/presence/sound events → intrusion_report.html
 #   - detect_gaps.py       → coverage gaps + timestamp-watermark checks → coverage_report.html
+#   - session_player.py    → with --play: each recording run as one scrubbable video
 #
 # Usage:
 #   ./detect.sh                    analyze everything found (both modes, both reports)
 #   ./detect.sh latest             analyze only the newest security session (or timelapse)
 #   ./detect.sh --gaps-only        coverage/watermark report only
 #   ./detect.sh --no-gaps          intrusion report only
+#   ./detect.sh --play             … and build a player per recording run (night_playback/)
+#   ./detect.sh --play --open      flags after --play go to the player, not the detector
 #   ./detect.sh --threshold 20 …   any other flags pass through to detect_intrusion.py
 #
 # Recordings are looked up in this script's folder (where the recorders run).
@@ -20,6 +23,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 
 GAPS_ONLY=0
 NO_GAPS=0
+PLAY=0
 MODE="all"
 
 # Leading special args, in any order; first non-special arg stops the scan
@@ -30,6 +34,16 @@ while [ $# -gt 0 ]; do
     latest|all)  MODE="$1"; shift ;;
     *) break ;;
   esac
+done
+
+# The rest go to detect_intrusion.py — except that --play may appear among them,
+# and everything after it belongs to session_player.py.
+# (bash 3.2 with `set -u` refuses to expand an empty array, hence the `${x[@]+…}`.)
+INTR_ARGS=()
+PLAY_ARGS=()
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--play" ]; then PLAY=1; shift; PLAY_ARGS=("$@"); break; fi
+  INTR_ARGS+=("$1"); shift
 done
 
 PY=".venv/bin/python"
@@ -56,8 +70,8 @@ fi
 
 # ── 3. Target selection ──────────────────────────────────────────────────
 shopt -s nullglob
-INTR=()
-GAPS=()
+SESS=()
+TL=()
 
 if [ "$MODE" = "latest" ]; then
   newest_session=""
@@ -65,34 +79,37 @@ if [ "$MODE" = "latest" ]; then
   newest_tl=""
   for f in timelapse_*.mov; do newest_tl="$f"; done
   if [ -n "$newest_session" ]; then
-    INTR=(--sessions "$newest_session")
-    GAPS=(--sessions "$newest_session")
+    SESS=("$newest_session")
   elif [ -n "$newest_tl" ]; then
-    INTR=(--timelapse "$newest_tl")
-    GAPS=(--timelapse "$newest_tl")
+    TL=("$newest_tl")
   else
     echo "❌ No recordings found in this folder."
     exit 1
   fi
-  INTR+=("$@")
 else
-  for d in security_*/; do
-    INTR+=(--sessions "${d%/}")
-    GAPS+=(--sessions "${d%/}")
-  done
-  for f in timelapse_*.mov; do
-    INTR+=(--timelapse "$f")
-    GAPS+=(--timelapse "$f")
-  done
-  if [ ${#INTR[@]} -eq 0 ] && [ "$GAPS_ONLY" -eq 0 ]; then
+  for d in security_*/; do SESS+=("${d%/}"); done
+  for f in timelapse_*.mov; do TL+=("$f"); done
+  if [ ${#SESS[@]} -eq 0 ] && [ ${#TL[@]} -eq 0 ] && [ "$GAPS_ONLY" -eq 0 ]; then
     echo "❌ No security_*/ sessions or timelapse_*.mov recordings found."
     echo "   Run from the recordings folder, or pass --sessions / --timelapse flags."
     exit 1
   fi
-  if [ "$MODE" = "all" ] && [ "$GAPS_ONLY" -eq 0 ]; then
-    INTR+=("$@")   # extra flags apply to the intrusion tool
-  fi
 fi
+
+# One flag, then all the names. Both tools take a list after --sessions /
+# --timelapse, and repeating the flag replaces the list instead of adding to
+# it — so one file per flag analyzed only the last one.
+INTR=()
+GAPS=()
+if [ ${#SESS[@]} -gt 0 ]; then
+  INTR+=(--sessions "${SESS[@]}")
+  GAPS+=(--sessions "${SESS[@]}")
+fi
+if [ ${#TL[@]} -gt 0 ]; then
+  INTR+=(--timelapse "${TL[@]}")
+  GAPS+=(--timelapse "${TL[@]}")
+fi
+INTR+=(${INTR_ARGS[@]+"${INTR_ARGS[@]}"})
 
 # ── 4. Run the tools ─────────────────────────────────────────────────────
 if [ "$GAPS_ONLY" -eq 1 ]; then
@@ -105,4 +122,29 @@ if [ "$NO_GAPS" -eq 0 ]; then
   echo ""
   echo "======================================================================="
   "$PY" detect_gaps.py "${GAPS[@]}"
+fi
+
+# ── 5. Session player ────────────────────────────────────────────────────
+if [ "$PLAY" -eq 1 ]; then
+  echo ""
+  echo "======================================================================="
+  PLAY_FILES=("${TL[@]}")
+  EVENTS="intrusion_report.json"
+  # An explicit --timelapse list or --output on the command line applies here too
+  taking=0
+  previous=""
+  for arg in ${INTR_ARGS[@]+"${INTR_ARGS[@]}"}; do
+    case "$arg" in
+      --timelapse) taking=1; PLAY_FILES=() ;;
+      --*)         taking=0 ;;
+      *)           if [ "$taking" -eq 1 ]; then PLAY_FILES+=("$arg"); fi ;;
+    esac
+    if [ "$previous" = "--output" ]; then EVENTS="${arg%.*}.json"; fi
+    previous="$arg"
+  done
+  if [ ${#PLAY_FILES[@]} -eq 0 ]; then
+    echo "ℹ️  --play stitches timelapse_*.mov recordings; none were selected."
+  else
+    "$PY" session_player.py ${PLAY_FILES[@]+"${PLAY_FILES[@]}"} --events "$EVENTS" ${PLAY_ARGS[@]+"${PLAY_ARGS[@]}"}
+  fi
 fi
