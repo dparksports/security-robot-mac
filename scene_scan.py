@@ -655,6 +655,17 @@ def analyze_frames(frames, times, frame_seconds, threshold=MOTION_FRACTION):
 TEMPLATES_DIR = "templates"   # glyph templates for detect_gaps.py's stamp reader, beside this file
 CLOCK_SAMPLES = 25            # frames read to map a recording's time onto the wall clock
 CLOCK_TOLERANCE = 5.0         # seconds; less is rounding — whole-second stamps, a seek a frame early
+CLOCK_OFFSET_LIMIT = 3600.0   # seconds; a bigger "drift" is a misread stamp, not the clock
+
+
+def sane_offsets(points):
+    """[(seconds into a file, seconds ahead)] with misreads dropped.
+
+    Real recorder drift is minutes per night; one misclassified digit in the
+    stamp reads as a nonsense year, thousands of hours off. (Found on real
+    footage: one file of a healthy night read as +89,000 years.)
+    """
+    return [(t, ahead) for t, ahead in points if abs(ahead) <= CLOCK_OFFSET_LIMIT]
 
 
 def on_the_clock(times, offsets):
@@ -696,7 +707,7 @@ def clock_offsets(path, duration, samples=CLOCK_SAMPLES):
     ends = read(2)                             # near the start and the end: where a drift or a step shows
     if len(ends) == 2 and max(abs(ahead) for _t, ahead in ends) <= CLOCK_TOLERANCE:
         return []
-    points = sorted(read(samples))
+    points = sane_offsets(sorted(read(samples)))
     if len(points) < 2 or max(abs(ahead) for _t, ahead in points) <= CLOCK_TOLERANCE:
         return []                              # nothing to map with, or one misread frame
     # The filename is the start, to the second: anchor the map there rather than
@@ -1027,6 +1038,14 @@ def selftest():
     check("times move onto the frames' clock, interpolated between the frames read",
           [round(t, 1) for t in mapped] == [1.0, 56.0, 171.0, 281.0], str(mapped))
     check("… and keep their order", mapped == sorted(mapped))
+
+    # 18b. A misread stamp must not poison the map (found on real footage: one file
+    #      of a healthy night read its clock as tens of thousands of years off)
+    misread = sane_offsets([(0.0, 0.0), (600.0, 1200.0), (1200.0, 3.2e11)])
+    check("a stamp read as years off is dropped, the real drift kept",
+          misread == [(0.0, 0.0), (600.0, 1200.0)], str(misread))
+    check("… and a night whose every read is nonsense maps nothing at all",
+          sane_offsets([(100.0, 3.2e11), (200.0, 3.4e11)]) == [])
 
     # 19. A dim glow that never brightens the whole frame enough to step its
     #     illumination state (found on real footage: a light at 4:18 am, the night before)

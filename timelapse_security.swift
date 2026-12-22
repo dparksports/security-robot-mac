@@ -109,7 +109,10 @@ class SecurityRecorder: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate,
         let fmt = DateFormatter()
         fmt.dateFormat = "yyyy-MM-dd_HH-mm-ss"
         let ts = fmt.string(from: Date())
-        self.outputDir = "\(cwd)/security_\(ts)"
+        // Armed sessions nest under security/ so the recordings folder stays tidy
+        let sessions = "\(cwd)/security"
+        try? FileManager.default.createDirectory(atPath: sessions, withIntermediateDirectories: true)
+        self.outputDir = "\(sessions)/security_\(ts)"
 
         super.init()
 

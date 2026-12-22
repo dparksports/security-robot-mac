@@ -36,11 +36,11 @@ class TimeLapseRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
     /// or finalizes segments.
     private let writerLock = NSLock()
 
-    init(interval: TimeInterval = 1.0, rotationSeconds: TimeInterval = 900) {
+    init(interval: TimeInterval = 1.0, rotationSeconds: TimeInterval = 3600) {
         self.captureInterval = interval
         self.rotationSeconds = rotationSeconds
         recordingDir = FileManager.default.currentDirectoryPath
-        outputURL = TimeLapseRecorder.makeSegmentURL(dir: recordingDir)
+        outputURL = TimeLapseRecorder.makeSegmentURL(dir: Self.segmentDirectory(root: recordingDir))
         super.init()
     }
 
@@ -54,8 +54,20 @@ class TimeLapseRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
         return URL(fileURLWithPath: "\(dir)/timelapse_\(fmt.string(from: Date())).mov")
     }
 
+    /// Segments land in recordings/<day>/ under the working directory: one folder
+    /// per day, created on demand — cleanup is a folder, and the day folders
+    /// mirror the viewer's per-run cards.
+    private static func segmentDirectory(root: String, date: Date = Date()) -> String {
+        let day = DateFormatter()
+        day.dateFormat = "yyyy-MM-dd"
+        let dir = "\(root)/recordings/\(day.string(from: date))"
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
     private func newOutputURL() {
-        outputURL = Self.makeSegmentURL(dir: recordingDir)
+        // Recomputed per rotation, so segments written after midnight land in the new day
+        outputURL = Self.makeSegmentURL(dir: Self.segmentDirectory(root: recordingDir))
     }
 
     // Timestamp watermark (formatter shared; attributes rebuilt per frame resolution)
@@ -573,7 +585,31 @@ setvbuf(stdout, nil, _IOLBF, 0)
 SleepSupport.reportStaleInterruption()
 print("Remote push: \(SleepSupport.pushURL != nil ? "enabled (~/.securityrobot/push_url)" : "disabled (create ~/.securityrobot/push_url with an ntfy.sh-style URL to enable)")")
 
-let recorder = TimeLapseRecorder(interval: 1.0)
+// Options: --rotation SECONDS (one file per SECONDS; default 3600 = hourly) and --help.
+var rotationSeconds: TimeInterval = 3600
+var arguments = Array(CommandLine.arguments.dropFirst())
+while let arg = arguments.first {
+    arguments.removeFirst()
+    if arg == "--rotation" {
+        guard let value = arguments.first, let seconds = Double(value), seconds >= 60, seconds <= 86_400 else {
+            print("Usage: timelapse [--rotation SECONDS]  (60–86400; default 3600 — one file per hour)")
+            exit(1)
+        }
+        rotationSeconds = seconds
+        arguments.removeFirst()
+    } else if arg == "--help" || arg == "-h" {
+        print("Usage: timelapse [--rotation SECONDS]\n"
+            + "  Records continuously (1 frame/s + audio) into recordings/<day>/, one MOV per rotation.\n"
+            + "  --rotation SECONDS   segment length, 60–86400 (default 3600 — one file per hour)\n"
+            + "  Ctrl+C exits gracefully; sleep and terminal close finalize the current file first.")
+        exit(0)
+    } else {
+        print("Unknown option: \(arg) — try --help")
+        exit(1)
+    }
+}
+let recorder = TimeLapseRecorder(interval: 1.0, rotationSeconds: rotationSeconds)
+print("Segment rotation: every \(Int(rotationSeconds / 60)) min (change with --rotation SECONDS).")
 
 // Notify the user around system sleep (accidental power button,  Sleep, lid close).
 let wsCenter = NSWorkspace.shared.notificationCenter

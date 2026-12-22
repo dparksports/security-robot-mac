@@ -5,6 +5,9 @@ SWIFT_SCRIPT="timelapse.swift"
 BINARY="timelapse"
 INFO_PLIST="Info.plist"
 
+# Any flags go to the recorder: ./run_timelapse.sh --rotation 1800  (a file
+# every 30 minutes; default is hourly). --help lists the recorder's options.
+
 # Compile with embedded Info.plist for proper camera/mic permission prompts
 echo "--- Compiling $SWIFT_SCRIPT ---"
 swiftc "$SWIFT_SCRIPT" -o "$BINARY" \
@@ -45,9 +48,9 @@ while true; do
     echo "--- Launching $BINARY ---"
 
     if [ -n "$WRAP" ]; then
-        $WRAP ./"$BINARY" 2>&1 | tee -a "$LOG"
+        $WRAP ./"$BINARY" "$@" 2>&1 | tee -a "$LOG"
     else
-        ./"$BINARY" 2>&1 | tee -a "$LOG"
+        ./"$BINARY" "$@" 2>&1 | tee -a "$LOG"
     fi
 
     # Wait for 3 seconds before the next iteration

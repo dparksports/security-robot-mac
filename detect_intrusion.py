@@ -1832,11 +1832,11 @@ def main():
     print("🛡️  Security Recording Intrusion Detector")
     print("=" * 50)
 
-    # Find session directories
+    # Find session directories (organized security/<name>/ plus older loose ones)
     if args.sessions:
         session_dirs = sorted(args.sessions)
     else:
-        session_dirs = sorted(glob.glob("security_*"))
+        session_dirs = sorted(glob.glob("security/*/security_*") + glob.glob("security_*"))
         session_dirs = [d for d in session_dirs if os.path.isdir(d)]
 
     timelapse_files = [p for p in (args.timelapse or []) if os.path.isfile(p)]

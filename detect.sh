@@ -17,7 +17,9 @@
 #   ./detect.sh --play --open      flags after --play go to the player, not the detector
 #   ./detect.sh --threshold 20 …   any other flags pass through to detect_intrusion.py
 #
-# Recordings are looked up in this script's folder (where the recorders run).
+# Recordings live in recordings/<day>/ (the recorders file them there as they
+# are written); sessions from the sound-triggered recorder live under security/.
+# Files loose in this folder — from older sessions — are still found.
 
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
@@ -74,11 +76,23 @@ shopt -s nullglob
 SESS=()
 TL=()
 
+# Newest file or folder by the timestamp in its name, across globs (recording
+# names sort chronologically, so a plain string compare picks the latest)
+newest_of() {
+  local best="" bestbase="" candidate base
+  for candidate in "$@"; do
+    [ -e "$candidate" ] || continue
+    base="${candidate%.mov}"; base="${base%/}"; base="${base##*/}"
+    if [ -z "$best" ]; then best="$candidate"; bestbase="$base"
+    elif [ "$base" \> "$bestbase" ]; then best="$candidate"; bestbase="$base"
+    fi
+  done
+  printf '%s' "$best"
+}
+
 if [ "$MODE" = "latest" ]; then
-  newest_session=""
-  for d in security_*/; do newest_session="${d%/}"; done
-  newest_tl=""
-  for f in timelapse_*.mov; do newest_tl="$f"; done
+  newest_session="$(newest_of security/*/security_* security_*/)"
+  newest_tl="$(newest_of recordings/*/timelapse_*.mov timelapse_*.mov)"
   if [ -n "$newest_session" ]; then
     SESS=("$newest_session")
   elif [ -n "$newest_tl" ]; then
@@ -88,11 +102,15 @@ if [ "$MODE" = "latest" ]; then
     exit 1
   fi
 else
-  for d in security_*/; do SESS+=("${d%/}"); done
-  for f in timelapse_*.mov; do TL+=("$f"); done
+  for d in security/*/security_* security_*/; do SESS+=("${d%/}"); done
+  for f in recordings/*/timelapse_*.mov timelapse_*.mov; do TL+=("$f"); done
   if [ ${#SESS[@]} -eq 0 ] && [ ${#TL[@]} -eq 0 ] && [ "$GAPS_ONLY" -eq 0 ]; then
-    echo "❌ No security_*/ sessions or timelapse_*.mov recordings found."
+    echo "❌ No recordings found (recordings/<day>/ folders, security/ sessions, or loose)."
     echo "   Run from the recordings folder, or pass --sessions / --timelapse flags."
+    if [ "$PLAY" -eq 1 ]; then
+      echo "ℹ️  Nothing to analyze or play — recordings deleted, or the recorder has not been armed yet."
+      exit 0
+    fi
     exit 1
   fi
 fi

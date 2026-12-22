@@ -654,10 +654,11 @@ def main():
 
     session_dirs = args.sessions
     if session_dirs is None:
-        session_dirs = sorted(d for d in glob.glob("security_*") if os.path.isdir(d))
+        session_dirs = sorted(d for d in glob.glob("security/*/security_*") + glob.glob("security_*")
+                              if os.path.isdir(d))
     tl_files = args.timelapse
     if tl_files is None:
-        tl_files = sorted(glob.glob(f"{TL_PREFIX}*.mov"))
+        tl_files = sorted(glob.glob(f"recordings/*/{TL_PREFIX}*.mov") + glob.glob(f"{TL_PREFIX}*.mov"))
 
     if not session_dirs and not tl_files:
         print("❌ No security session folders or timelapse files found.")

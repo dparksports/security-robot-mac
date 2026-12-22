@@ -23,6 +23,12 @@ for arg in "$@"; do
     *)          PORT="$arg" ;;
   esac
 done
+case "$PORT" in
+  ''|*[!0-9]*) echo "❌ port must be a number, 1–65535 (got \"$PORT\") — a stray pasted argument is the usual cause"; exit 1 ;;
+esac
+if [ "$((10#$PORT))" -lt 1 ] || [ "$((10#$PORT))" -gt 65535 ]; then
+  echo "❌ port must be 1–65535 (got \"$PORT\")"; exit 1
+fi
 
 PY="$ROOT/.venv/bin/python"
 if [ ! -x "$PY" ]; then
@@ -56,7 +62,7 @@ write_plist() {
     <key>KeepAlive</key>
     <true/>
     <key>ProcessType</key>
-    <string>Background</string>
+    <string>Adaptive</string>
     <key>StandardOutPath</key>
     <string>$LOG</string>
     <key>StandardErrorPath</key>

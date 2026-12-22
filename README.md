@@ -106,6 +106,8 @@ Or you can use the provided bash scripts for continuous looping:
 ./run_timelapse.sh
 ```
 
+Segments land in `recordings/<day>/` — one folder per day, created as they are written, so reclaiming disk space is a folder per day. A new file every hour by default (`~1 GB`, `--rotation SECONDS` to change — the flag passes straight through the script); shorter rotations, e.g. `--rotation 900` for quarter-hourly files, cost more interruptions recovery only after a hard power loss. Sound-triggered sessions (below) nest under `security/`. The analysis tools find recordings in either layout, including files loose in this folder from older sessions.
+
 ### 3. Graceful Exit
 Press `Ctrl+C` once to gracefully terminate recording. The script will safely finalize the `moov` container atom to ensure the `.mov` file is valid and playable before exiting.
 
@@ -162,7 +164,7 @@ python3 -m venv .venv
 
 ### Security sessions (sound-triggered clips)
 
-Run from the folder containing your `security_*/` session folders:
+Run from the folder containing your session folders (`security/<name>/`, or `security_*/` from older sessions):
 
 ```bash
 .venv/bin/python detect_intrusion.py
@@ -213,7 +215,7 @@ Both modes can be combined in one report. The output is an HTML dashboard with s
 
 ### Session player: each run as one video
 
-A run is dozens of 15-minute files. `session_player.py` joins each run into one scrubbable video with a timeline bar for the whole run: what was recorded, where the gaps are, and when events happened.
+A run is a handful of hourly files. `session_player.py` joins each run into one scrubbable video with a timeline bar for the whole run: what was recorded, where the gaps are, and when events happened.
 
 ```bash
 .venv/bin/python session_player.py                    # every timelapse_*.mov here, one player per run

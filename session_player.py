@@ -3,7 +3,7 @@
 Session Player — scrub a whole recording run as one video
 =========================================================
 Builds a scrubbable video from a folder of continuous `timelapse_*.mov`
-recordings, and a player page for it, so a night of 15-minute files plays and
+recordings, and a player page for it, so a night of hourly files plays and
 scrubs like one clip with wall-clock times on the bar.
 
 How it works
@@ -44,6 +44,7 @@ deletes derived runs older than its days; the recordings are never touched.
 """
 
 import argparse
+import glob
 import hashlib
 import http.server
 import json
@@ -1060,7 +1061,8 @@ def build_index(runs, out_dir):
 
 def main():
     parser = argparse.ArgumentParser(description="Scrub whole recording runs as one video each.")
-    parser.add_argument("files", nargs="*", help="Recordings to include (default: every timelapse_*.mov here)")
+    parser.add_argument("files", nargs="*",
+                        help="Recordings to include (default: every timelapse_*.mov in recordings/ and here)")
     parser.add_argument("--output", default=OUTPUT_DIR,
                         help=f"Folder for the players, one subfolder per run (default: {OUTPUT_DIR})")
     parser.add_argument("--quality", choices=("proxy", "original"), default="proxy",
@@ -1085,7 +1087,7 @@ def main():
     args = parser.parse_args()
 
     ffmpeg, ffprobe = resolve_binary("ffmpeg"), resolve_binary("ffprobe")
-    files = args.files or sorted(name for name in os.listdir(".") if name.startswith("timelapse_") and name.endswith(".mov"))
+    files = args.files or sorted(glob.glob("recordings/*/timelapse_*.mov") + glob.glob("timelapse_*.mov"))
     if not files:
         sys.exit("❌ No recordings: pass timelapse_*.mov files, or run from the folder that holds them.")
     out_dir = os.path.abspath(args.output)
