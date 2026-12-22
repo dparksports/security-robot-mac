@@ -60,6 +60,7 @@ run "lint mac app plist" plutil -lint SecurityRobotMac/Info-Mac.plist
 
 # Shell scripts: syntax only
 for f in *.sh; do run "bash -n $f" bash -n "$f"; done
+for f in *.command; do [ -e "$f" ] && run "bash -n $f" bash -n "$f"; done
 run "bash -n build_app.sh" bash -n SecurityRobotMac/build_app.sh
 
 # Python: compile without executing

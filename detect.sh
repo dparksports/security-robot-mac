@@ -5,14 +5,15 @@
 # numpy+pillow), then runs:
 #   - detect_intrusion.py  → movement/presence/sound events → intrusion_report.html
 #   - detect_gaps.py       → coverage gaps + timestamp-watermark checks → coverage_report.html
-#   - session_player.py    → with --play: each recording run as one scrubbable video
+#   - session_player.py    → with --play: each recording run as one scrubbable video,
+#                            plus the viewer page night_playback/index.html
 #
 # Usage:
 #   ./detect.sh                    analyze everything found (both modes, both reports)
 #   ./detect.sh latest             analyze only the newest security session (or timelapse)
 #   ./detect.sh --gaps-only        coverage/watermark report only
 #   ./detect.sh --no-gaps          intrusion report only
-#   ./detect.sh --play             … and build a player per recording run (night_playback/)
+#   ./detect.sh --play             … and refresh the viewer (night_playback/index.html)
 #   ./detect.sh --play --open      flags after --play go to the player, not the detector
 #   ./detect.sh --threshold 20 …   any other flags pass through to detect_intrusion.py
 #

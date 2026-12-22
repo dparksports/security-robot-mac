@@ -145,7 +145,7 @@ After any recording session, this single command sets up everything it needs (FF
 ./detect.sh latest             # only the newest security session (or timelapse)
 ./detect.sh --gaps-only        # coverage/watermark report only
 ./detect.sh --no-gaps          # intrusion report only
-./detect.sh --play --serve     # … and a scrubbable video per recording run (see Session player)
+./detect.sh --play --serve     # … and refresh the viewer page (see Viewing your days)
 ./detect.sh --threshold 20     # other flags pass through to detect_intrusion.py
 ```
 
@@ -211,15 +211,15 @@ The recording's own audio track is also scanned for loud periods and reported as
 
 Both modes can be combined in one report. The output is an HTML dashboard with summary cards, thumbnails for every flagged event, filterable event lists, per-session file-size timelines, and the timelapse deviation chart.
 
-### Session player: the whole run as one video
+### Session player: each run as one video
 
-A run is dozens of 15-minute files. `session_player.py` joins them into one scrubbable video with a timeline bar for the whole run: what was recorded, where the gaps are, and when events happened.
+A run is dozens of 15-minute files. `session_player.py` joins each run into one scrubbable video with a timeline bar for the whole run: what was recorded, where the gaps are, and when events happened.
 
 ```bash
 .venv/bin/python session_player.py                    # every timelapse_*.mov here, one player per run
-.venv/bin/python session_player.py --serve --open     # … and open the latest run's player in the browser
+.venv/bin/python session_player.py --serve --open     # … and open the viewer page in the browser
 .venv/bin/python session_player.py --quality original # lossless full-resolution copy
-./detect.sh --play --serve                            # detect first, then build the players
+./detect.sh --play --serve                            # detect first, then refresh the viewer
 ```
 
 - **Lossless.** Every recording shares one encoding, so the files are joined without re-encoding (`-c copy`): every frame is the recorded one. `--quality original` keeps that full-resolution copy; the default, `--quality proxy`, re-encodes a small 480 px copy that is still one keyframe a second, so seeking is instant.
@@ -227,7 +227,16 @@ A run is dozens of 15-minute files. `session_player.py` joins them into one scru
 - **Events on the bar.** Events from the detector (`--events intrusion_report.json`, written by every run) are pinned on the bar and listed beside it; click one to jump to its busiest or brightest second. *Skip gaps* and *Activity only* play the night through without the empty parts.
 - **Keyboard.** `Space` play/pause · `←`/`→` 1 s (`Shift`: 60 s) · `↑`/`↓` or `[`/`]` previous/next event · `A` activity only · `G` skip gaps · `Home`/`End` start/end of the run.
 
-Each run gets its own folder under `night_playback/` (ignored by git), named by when it started — recordings more than an hour apart (`--run-gap`) are separate runs, so a folder holding several nights gets one player per night. A run's folder holds the video, `session.json` (the timeline as stitched) and `session_player.html`. Open the page directly to play, or pass `--serve` — a browser can only seek through a video it loads over HTTP, so `--serve` starts one on `127.0.0.1:8765` and opens the latest run there. The recordings themselves are never modified; each video is a derived copy, rebuilt only when the set of recordings changes (`--force` to rebuild anyway).
+Each run gets its own folder under `night_playback/` (ignored by git), named by when it started — recordings more than an hour apart (`--run-gap`) are separate runs, so a folder holding several nights gets one player per night. A run's folder holds the video, `session.json` (the timeline as stitched) and `session_player.html`. Every build ends by writing **`night_playback/index.html`**, the viewer: one card per run — its window, what was recorded, the gaps, event counts, size — with links to each player and to the two reports. The recordings themselves are never modified; each video is a derived copy, rebuilt only when the set of recordings changes (`--force` to rebuild anyway).
+
+### Viewing your days
+
+- **Any time:** open `night_playback/index.html`. Scrubbing video needs a local server; the page checks for one and shows the command if it's down: `.venv/bin/python session_player.py --serve`.
+- **One double-click:** `view_today.command` refreshes detection, the reports, the players and the viewer, then opens the page (reusing the always-on server if it is installed, otherwise starting one for the session).
+- **Automatically:** two optional per-user LaunchAgents, each removed by running it with `uninstall` and previewable with `--print`:
+  - `install_view_server.sh [port]` keeps the viewer's server running (loopback only; restarts at login and if it ever exits). With it installed, the viewer is simply always openable — no Terminal.
+  - `install_daily_view.sh [HH:MM] [days]` (default 09:00, keep 14 days) runs `./detect.sh --play --retention <days>` once a day. If the Mac is asleep at the appointed time, launchd runs it on the next wake. Analysis takes minutes and grows with how many recordings are kept.
+- **Disk space:** `--retention <days>` deletes derived players older than that at each rebuild (default: never). The viewer's **Delete…** button frees a single run — its size is on the card, and the page updates as it goes. Only `night_playback/` copies are ever deleted: the `timelapse_*.mov` recordings are never touched, and a deleted video is rebuilt from them the next time it is asked for. The delete button exists only on a page served by the local server, and the server accepts deletion requests only for its own run folders.
 
 ## Coverage Gaps & Watermark Integrity
 

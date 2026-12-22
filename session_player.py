@@ -33,13 +33,14 @@ only when the set of recordings changes.
 
 Usage:
     .venv/bin/python session_player.py                     # every timelapse_*.mov here
-    .venv/bin/python session_player.py --open               # … and open the latest run's player
+    .venv/bin/python session_player.py --open               # … and open the viewer page
     .venv/bin/python session_player.py --quality original   # lossless full-size copy
     ./detect.sh --play                                     # detect, then play
 
-Output: one folder per run under night_playback/, named by when the run
-started — session.mp4 (or .mov), session.json (the timeline as stitched) and
-session_player.html.
+Output: night_playback/index.html — the viewer, one card per run — and beside it
+one folder per run, named by when the run started: session.mp4 (or .mov),
+session.json (the timeline as stitched) and session_player.html. --retention
+deletes derived runs older than its days; the recordings are never touched.
 """
 
 import argparse
@@ -48,6 +49,7 @@ import http.server
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from datetime import datetime, timedelta
@@ -57,6 +59,8 @@ from scene_scan import clock_offsets, ffprobe_json, on_the_clock, resolve_binary
 OUTPUT_DIR = "night_playback"
 DEFAULT_GAP_THRESHOLD = 30.0   # seconds; shorter seams between files are rotation overhead
 DEFAULT_RUN_GAP = 3600.0       # seconds; recordings farther apart than this are separate runs
+DEFAULT_SERVE_PORT = 8765
+RUN_NAME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$")   # folders this tool wrote
 PROXY_WIDTH = 480              # pixels; height follows the video
 PROXY_CRF = 28
 EVENT_PADDING = 15.0           # seconds kept either side of an event in "activity only" mode
@@ -719,6 +723,51 @@ class RangeHandler(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *args):
         pass                                              # keep the terminal quiet
 
+    # ── derived-run deletion, for the viewer's "Delete…" button ──
+    # Only a page served by this server can delete (a file:// page cannot reach a
+    # same-origin POST), the body must be application/json (a plain form post from
+    # a foreign page cannot be), and the name must be a folder this tool wrote —
+    # so the recordings themselves are never reachable here.
+    allow_delete = False
+
+    def do_POST(self):
+        if self.path != "/delete" or not self.allow_delete:
+            self.send_error(404, "Only /delete is posted")
+            return
+        if (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
+            self.send_error(415, "POST application/json")
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            payload = json.loads(self.rfile.read(length) or b"{}")
+        except (ValueError, json.JSONDecodeError):
+            payload = {}
+        run = payload.get("run") if isinstance(payload, dict) else None
+        root = os.path.realpath(self.directory)
+        target = os.path.realpath(os.path.join(root, run or ""))
+        if not isinstance(run, str) or not RUN_NAME_RE.match(run):
+            self.reply_json(400, {"error": "that is not a run folder name"})
+        elif target == root or not target.startswith(root + os.sep):
+            self.reply_json(400, {"error": "outside the playback folder"})
+        elif not os.path.isdir(target) or not os.path.exists(os.path.join(target, "session.json")):
+            self.reply_json(404, {"error": "no such derived run — a run folder holds session.json"})
+        else:
+            size = folder_size(target)
+            shutil.rmtree(target)
+            remaining = [info for info in INDEX_RUNS if info["folder"] != run]
+            if remaining:
+                build_index(remaining, root)              # the page loses the card too
+            print(f"   🗑  deleted derived run {run} — {size / 1e9:.2f} GB freed (recordings untouched)")
+            self.reply_json(200, {"ok": True, "freed": size})
+
+    def reply_json(self, code, payload):
+        body = json.dumps(payload).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
 
 def fmt_span(seconds):
     seconds = int(round(seconds))
@@ -752,7 +801,7 @@ def split_runs(entries, holes, run_gap):
 
 def build_run(ffmpeg, ffprobe, entries, holes, run_dir, args):
     """One run: its video (reused when its recordings are unchanged), its timeline and
-    its page. Returns the page's path."""
+    its page. Returns (the page's path, a summary for the viewer)."""
     os.makedirs(run_dir, exist_ok=True)
     work_dir = os.path.join(run_dir, ".build")
     window = (entries[0]["start"], entries[-1]["start"] + timedelta(seconds=entries[-1]["wall"]))
@@ -826,6 +875,186 @@ def build_run(ffmpeg, ffprobe, entries, holes, run_dir, args):
     note = "" if events else (" (no events file — run detect_intrusion.py first)" if not os.path.exists(args.events)
                               else " (none fall inside this run's time range)")
     print(f"        events: {len(events)} pinned from {args.events}{note}")
+
+    counts = {}
+    for event in events:
+        entry = counts.setdefault(event["kind"], {"n": 0, "icon": event["icon"],
+                                                  "color": event["color"], "label": event["label"]})
+        entry["n"] += 1
+    info = {"folder": os.path.basename(run_dir),
+            "start": epoch(window[0]), "end": epoch(window[1]),
+            "recorded": recorded, "recordings": len(entries),
+            "gaps": sum(1 for segment in timeline if segment["g"]),
+            "gap_seconds": sum(segment["d"] for segment in timeline if segment["g"]),
+            "events": len(events),
+            "kinds": [counts[kind] for kind in sorted(counts, key=lambda k: -counts[k]["n"])],
+            "dark": max((segment.get("dark", 0.0) for segment in timeline if not segment["g"]), default=0.0),
+            "size": folder_size(run_dir),
+            "player": f"{os.path.basename(run_dir)}/session_player.html"}
+    return html_path, info
+
+
+INDEX_RUNS = []                # the viewer's most recent summaries, so /delete can rewrite its page
+
+
+def folder_size(path):
+    """Bytes of everything under `path`."""
+    total = 0
+    for base, _dirs, names in os.walk(path):
+        for name in names:
+            try:
+                total += os.lstat(os.path.join(base, name)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def prune_runs(out_dir, days, now=None):
+    """Derived runs older than `days` are deleted, reclaiming their disk.
+
+    Only folders this tool wrote — named by start time and holding session.json —
+    are touched; the recordings themselves are never removed. Returns (n, bytes)."""
+    if days <= 0:
+        return 0, 0
+    cutoff = (now or datetime.now()) - timedelta(days=days)
+    pruned, freed = 0, 0
+    for name in os.listdir(out_dir):
+        path = os.path.join(out_dir, name)
+        if not RUN_NAME_RE.match(name) or not os.path.isdir(path):
+            continue
+        if not os.path.exists(os.path.join(path, "session.json")):
+            continue
+        try:
+            start = datetime.strptime(name, "%Y-%m-%d_%H-%M-%S")
+        except ValueError:
+            continue
+        if start >= cutoff:
+            continue
+        size = folder_size(path)
+        shutil.rmtree(path)
+        pruned += 1
+        freed += size
+    return pruned, freed
+
+
+INDEX_HTML = r"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Recording Viewer</title>
+<style>
+:root{--bg:#0b0e17;--surf:#12172a;--surf2:#1a2138;--border:#2a3352;--text:#e6e9f2;--dim:#8b93ab;--accent:#4f7cff;--danger:#ef4444}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+header{padding:18px 22px 10px}
+h1{margin:0;font-size:19px}
+.sub{color:var(--dim);font-size:12.5px;margin-top:4px}
+.sub a{color:var(--accent);text-decoration:none}
+.sub a:hover{text-decoration:underline}
+#hint{display:none;margin:10px 22px 0;padding:9px 12px;border-radius:8px;background:rgba(245,158,11,.12);color:#fcd34d;font-size:12.5px}
+#hint code{background:var(--surf2);padding:1px 5px;border-radius:4px}
+main{padding:14px 22px 12px;display:grid;gap:14px;grid-template-columns:repeat(auto-fill,minmax(340px,1fr))}
+.card{background:var(--surf);border:1px solid var(--border);border-radius:12px;padding:14px 16px}
+.when{font-size:13.5px;font-weight:600}
+.stat{color:var(--dim);font-size:12px;margin-top:5px}
+.stat b{color:var(--text);font-weight:600}
+.chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:9px}
+.chip{font-size:11.5px;background:var(--surf2);border-radius:6px;padding:2px 7px;color:var(--dim)}
+.chip .n{color:var(--text);font-weight:600}
+.foot{display:flex;align-items:center;gap:8px;margin-top:12px}
+.foot .size{color:var(--dim);font-size:12px;margin-right:auto}
+a.btn,button{font-size:12.5px;border-radius:7px;padding:6px 11px;border:1px solid var(--border);background:transparent;color:var(--text);cursor:pointer;text-decoration:none}
+a.btn:hover,button:hover{border-color:var(--accent)}
+button.del:hover{border-color:var(--danger);color:var(--danger)}
+footer{padding:0 22px 26px;color:var(--dim);font-size:11.5px;max-width:70em}
+</style>
+</head>
+<body>
+<header>
+  <h1>🎬 Recording Viewer</h1>
+  <div class="sub" id="sub"></div>
+</header>
+<div id="hint">Videos scrub only through the local server on this Mac. Start it with <code>.venv/bin/python session_player.py --serve</code> — or install it once with <code>install_view_server.sh</code>, and this page will just work.</div>
+<main id="cards"></main>
+<footer>Only the copies in night_playback/ can be deleted here — the timelapse recordings themselves are never touched, and a deleted video is rebuilt from them the next time it is asked for.</footer>
+<script>
+const DATA = __DATA__;
+const $ = id => document.getElementById(id);
+const fmtDur = s => { s = Math.round(s); const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+  return d ? `${d} d ${h} h` : h ? `${h} h ${m} min` : m ? `${m} min` : `${s} s`; };
+const fmtSize = b => b >= 1e9 ? (b / 1e9).toFixed(2) + ' GB' : (b / 1e6).toFixed(0) + ' MB';
+const fmtClock = t => new Date(t * 1000).toLocaleTimeString('en-GB', {hour12: false});
+const fmtDay = t => new Date(t * 1000).toLocaleDateString('en-US', {weekday: 'short', month: 'short', day: 'numeric'});
+let SERVED = location.protocol.startsWith('http');
+let BASE = '';
+
+async function probe() {                       // a file:// page: is the server up to scrub against?
+  if (!SERVED) {
+    try {
+      const reply = await fetch(`http://127.0.0.1:${DATA.port}/index.html`, {method: 'HEAD', mode: 'no-cors'});
+      SERVED = true; BASE = `http://127.0.0.1:${DATA.port}`;
+    } catch (e) {}
+  }
+  render();
+}
+
+function render() {
+  const reports = Object.entries(DATA.reports).map(([name, href]) =>
+    `<a href="${href}">${name === 'intrusion' ? '🛡️ events report' : '🗺️ coverage report'}</a>`).join(' · ');
+  $('sub').innerHTML = `updated ${DATA.generated.replace('T', ' · ')} · ${DATA.runs.length} run${DATA.runs.length === 1 ? '' : 's'} · ${fmtSize(DATA.total)} of derived video${reports ? ' · ' + reports : ''}`;
+  $('hint').style.display = SERVED ? 'none' : 'block';
+  $('cards').innerHTML = DATA.runs.map(runCard).join('');
+}
+
+function runCard(run) {
+  const chips = [run.dark >= 0.5 ? `<span class="chip" title="share of frames too dark to see">🌑 <span class="n">${Math.round(run.dark * 100)}%</span></span>` : '',
+                 ...run.kinds.slice(0, 6).map(k => `<span class="chip" title="${k.label}">${k.icon}<span class="n">${k.n}</span></span>`)].join('');
+  const gaps = run.gaps ? ` · <b style="color:var(--danger)">${run.gaps} gap${run.gaps === 1 ? '' : 's'} (${fmtDur(run.gap_seconds)})</b>` : '';
+  const del = SERVED ? `<button class="del" onclick="deleteRun('${run.folder}', ${run.size})">Delete…</button>` : '';
+  return `<div class="card" id="card-${run.folder}">
+    <div class="when">${fmtDay(run.start)} ${fmtClock(run.start)} → ${fmtDay(run.end)} ${fmtClock(run.end)}</div>
+    <div class="stat"><b>${run.recordings}</b> recording${run.recordings === 1 ? '' : 's'} · <b>${fmtDur(run.recorded)}</b> recorded${gaps} · ${run.events} event${run.events === 1 ? '' : 's'}</div>
+    <div class="chips">${chips}</div>
+    <div class="foot"><span class="size">${fmtSize(run.size)}</span><a class="btn" href="${BASE}/${run.player}">Open player ▶</a>${del}</div>
+  </div>`;
+}
+
+async function deleteRun(folder, size) {
+  if (!confirm(`Delete the derived video for ${folder}?\n\n${fmtSize(size)} of disk is freed. The recordings are NOT touched — the video is rebuilt from them the next time it is needed.`)) return;
+  try {
+    const reply = await fetch(`${BASE}/delete`, {method: 'POST',
+      headers: {'Content-Type': 'application/json'}, body: JSON.stringify({run: folder})});
+    const body = await reply.json().catch(() => ({}));
+    if (!reply.ok) { alert(body.error || `delete failed (${reply.status})`); return; }
+    DATA.total -= size;
+    DATA.runs = DATA.runs.filter(run => run.folder !== folder);
+    render();
+  } catch (e) { alert('delete failed: ' + e); }
+}
+
+probe();
+</script>
+</body>
+</html>
+"""
+
+
+def build_index(runs, out_dir):
+    """The one page to open: every run as a card, with the reports beside it."""
+    global INDEX_RUNS
+    INDEX_RUNS[:] = runs
+    reports = {}
+    parent = os.path.dirname(out_dir)
+    for name, key in (("intrusion_report.html", "intrusion"), ("coverage_report.html", "coverage")):
+        if os.path.exists(os.path.join(parent, name)):
+            reports[key] = f"../{name}"
+    data = {"generated": datetime.now().isoformat(timespec="seconds"), "runs": runs,
+            "total": sum(run["size"] for run in runs), "port": DEFAULT_SERVE_PORT, "reports": reports}
+    page = INDEX_HTML.replace("__DATA__", json.dumps(data).replace("</", "<\\/"))
+    html_path = os.path.join(out_dir, "index.html")
+    with open(html_path, "w") as handle:
+        handle.write(page)
     return html_path
 
 
@@ -843,12 +1072,16 @@ def main():
     parser.add_argument("--run-gap", type=float, default=DEFAULT_RUN_GAP,
                         help=f"Recordings farther apart than this are separate runs, one player each "
                              f"(default: {DEFAULT_RUN_GAP:g})")
+    parser.add_argument("--retention", type=float, default=0.0, metavar="DAYS",
+                        help="Delete derived runs older than this many days at each rebuild "
+                             "(default: none; the recordings themselves are never touched)")
     parser.add_argument("--events", default="intrusion_report.json",
                         help="Events file from detect_intrusion.py to pin on the timelines")
     parser.add_argument("--force", action="store_true", help="Rebuild videos even if the recordings are unchanged")
-    parser.add_argument("--open", action="store_true", help="Open the latest run's player when done")
-    parser.add_argument("--serve", type=int, nargs="?", const=8765, metavar="PORT",
-                        help="Serve the folder over HTTP on 127.0.0.1 and open the latest run there instead")
+    parser.add_argument("--open", action="store_true", help="Open the viewer page when done")
+    parser.add_argument("--serve", type=int, nargs="?", const=DEFAULT_SERVE_PORT, metavar="PORT",
+                        help="Serve the folder over HTTP on 127.0.0.1 and open the viewer there "
+                             "instead (a browser can only scrub video it loads over HTTP)")
     args = parser.parse_args()
 
     ffmpeg, ffprobe = resolve_binary("ffmpeg"), resolve_binary("ffprobe")
@@ -857,6 +1090,10 @@ def main():
         sys.exit("❌ No recordings: pass timelapse_*.mov files, or run from the folder that holds them.")
     out_dir = os.path.abspath(args.output)
     os.makedirs(out_dir, exist_ok=True)
+    pruned, freed = prune_runs(out_dir, args.retention)
+    if pruned:
+        print(f"   🗑  pruned {pruned} derived run(s) older than {args.retention:g} days — "
+              f"{freed / 1e9:.2f} GB freed (recordings untouched)")
 
     print("🎬 Session Player")
     print("=" * 50)
@@ -865,25 +1102,36 @@ def main():
         sys.exit("❌ None of the files could be indexed.")
     runs = split_runs(entries, holes, args.run_gap)
     print(f"   {len(entries)} recordings in {len(runs)} run(s)")
-    pages = [build_run(ffmpeg, ffprobe, run_entries, run_holes,
+    built = [build_run(ffmpeg, ffprobe, run_entries, run_holes,
                        os.path.join(out_dir, run_entries[0]["start"].strftime("%Y-%m-%d_%H-%M-%S")), args)
              for run_entries, run_holes in runs]
+    index_path = build_index([info for _page, info in built], out_dir)
 
     print()
-    for html_path in pages:
+    for html_path, _info in built:
         print(f"   player: {os.path.relpath(html_path)}")
-    latest = pages[-1]
-    print(f"   open  : open \"{latest}\"")
+    print(f"   viewer: {os.path.relpath(index_path)}  ← open this")
+    index_url = f"http://127.0.0.1:{args.serve}/index.html"
     if args.serve:
         import functools
-        handler = functools.partial(RangeHandler, directory=out_dir)
-        url = f"http://127.0.0.1:{args.serve}/{os.path.relpath(latest, out_dir)}"
+
+        class Serving(RangeHandler):
+            allow_delete = True                    # only the served page may delete runs
+
+        handler = functools.partial(Serving, directory=out_dir)
         print(f"\n   serving {out_dir} at http://127.0.0.1:{args.serve}/ (Ctrl+C to stop)")
+        try:
+            server = http.server.ThreadingHTTPServer(("127.0.0.1", args.serve), handler)
+        except OSError:
+            print("   … though a server is already on that port — opening the viewer there instead")
+            if args.open:
+                subprocess.Popen(["open", index_url])
+            return
         if args.open:
-            subprocess.Popen(["open", url])
-        http.server.ThreadingHTTPServer(("127.0.0.1", args.serve), handler).serve_forever()
+            subprocess.Popen(["open", index_url])
+        server.serve_forever()
     elif args.open:
-        subprocess.run(["open", latest])
+        subprocess.run(["open", index_path])
 
 
 if __name__ == "__main__":
