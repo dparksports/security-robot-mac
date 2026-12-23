@@ -13,9 +13,9 @@
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundleShortVersionString</key>
-	<string>2026.12.22</string>
+	<string>2026.12.22.2</string>
 	<key>CFBundleVersion</key>
-	<string>2026.12.22</string>
+	<string>2026.12.22.2</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>NSCameraUsageDescription</key>

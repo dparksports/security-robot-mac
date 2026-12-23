@@ -1,10 +1,16 @@
 import AVFoundation
 import AppKit
 import CoreGraphics
+import CoreImage
 import Foundation
 
 // Atomic flag for signal-safe shutdown
 private var shouldStop: Int32 = 0
+
+// Audit-snapshot requests are a flag file (disarm touches snapshot_request in
+// the working directory): checked every frame — a stat() per second is nothing,
+// and it works no matter who asks or where the process was launched from.
+let snapshotRequestPath = FileManager.default.currentDirectoryPath + "/snapshot_request"
 
 class TimeLapseRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
                          AVCaptureAudioDataOutputSampleBufferDelegate {
@@ -68,6 +74,27 @@ class TimeLapseRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
     private func newOutputURL() {
         // Recomputed per rotation, so segments written after midnight land in the new day
         outputURL = Self.makeSegmentURL(dir: Self.segmentDirectory(root: recordingDir))
+    }
+
+    /// The disarm audit photo: the live frame, watermark included, next to the footage.
+    private func saveSnapshot(from pixelBuffer: CVPixelBuffer) {
+        let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
+        let context = CIContext()
+        guard let cgImage = context.createCGImage(ciImage, from: ciImage.extent),
+              let data = NSBitmapImageRep(cgImage: cgImage)
+                  .representation(using: .jpeg, properties: [.compressionFactor: 0.85]) else {
+            print("Snapshot failed — could not encode the frame.")
+            return
+        }
+        let fmt = DateFormatter("HH-mm-ss")
+        let path = "\(Self.segmentDirectory(root: recordingDir))/disarm_\(fmt.string(from: Date())).jpg"
+        do {
+            try data.write(to: URL(fileURLWithPath: path))
+            print("📷 Disarm snapshot → \(path)")
+            SleepSupport.push("📷 Disarm snapshot saved")
+        } catch {
+            print("Snapshot failed: \(error.localizedDescription)")
+        }
     }
 
     // Timestamp watermark (formatter shared; attributes rebuilt per frame resolution)
@@ -176,6 +203,7 @@ class TimeLapseRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
         print("Segments rotate every \(Int(rotationSeconds))s: a hard kill can only lose the current segment.")
         print("Press Ctrl+C to stop and save.")
         print("Watchdog: auto-restart if no video frames for \(Int(stallTimeout))s (e.g. after sleep/wake).")
+        SleepSupport.push("🟢 Armed — recording started (\(Int(rotationSeconds / 60)) min files).")
     }
 
     func stop() {
@@ -296,6 +324,7 @@ class TimeLapseRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
         // when the camera has stalled and captureOutput never fires.
         if OSAtomicAdd32(0, &shouldStop) != 0 {
             print("\nStopping…")
+            SleepSupport.push("🔴 Disarmed — recording stopped.")
             stop()
             exit(0)
         }
@@ -306,6 +335,7 @@ class TimeLapseRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
         if gap > stallTimeout {
             print("\nNo video frames for \(Int(gap))s — capture pipeline stalled (sleep/wake?).")
             print("Finalizing current file; launcher will start a fresh recording.")
+            SleepSupport.push("⏸ Recording paused (capture stalled) — the launcher restarts it.")
             stop()
             exit(0)
         }
@@ -384,6 +414,13 @@ class TimeLapseRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
         guard let input = videoWriterInput, input.isReadyForMoreMediaData else { return }
 
         drawTimestamp(on: pixelBuffer)
+
+        // A disarm/snapshot request is served by the next frame, ~1 s later:
+        // the photo shows the room as the request lands, watermark included.
+        if FileManager.default.fileExists(atPath: snapshotRequestPath) {
+            try? FileManager.default.removeItem(atPath: snapshotRequestPath)
+            saveSnapshot(from: pixelBuffer)
+        }
 
         if adaptor!.append(pixelBuffer, withPresentationTime: pts) {
             frameCount += 1
@@ -555,7 +592,7 @@ enum SleepSupport {
             "display notification \"\(message)\" with title \"Security Robot\"\(soundPart)"])
     }
 
-    private static func push(_ message: String) {
+    static func push(_ message: String) {
         guard let url = pushURL else { return }
         runTool("/usr/bin/curl", ["-s", "-m", "8", "-H", "Title: Security Robot", "-d", message, url])
     }

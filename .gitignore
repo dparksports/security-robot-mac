@@ -8,6 +8,7 @@ ffmpeg-darwin-arm64
 ffmpeg-darwin-arm64.gz
 timelapse
 timelapse_security
+security_auth
 stamp_templates
 templates/
 
@@ -27,6 +28,8 @@ intrusion_thumbnails/
 coverage_report.html
 night_playback/
 timelapse_session_*.log
+armed_session.log
+snapshot_request
 *.m4a
 *.mov
 *.mp4

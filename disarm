@@ -1,0 +1,42 @@
+#!/bin/bash
+# Disarm the armed recording — gated by Touch ID (no password).
+#   success: an audit photo of the room is taken, then recording stops cleanly
+#   denied:  an audit photo is taken, a push goes out, recording CONTINUES
+cd "$(dirname "${BASH_SOURCE[0]}")"
+
+./security_auth
+AUTH=$?
+
+# The audit photo, either way: touch the request flag — the recorder saves its
+# next frame as a dated JPEG in recordings/<day>/ (no-op when not armed).
+PID=$(pgrep -x timelapse | head -1)
+touch "$PWD/snapshot_request" 2>/dev/null || true
+if [ -n "$PID" ]; then
+  sleep 2                                      # one frame at 1 fps, plus encode
+fi
+
+PUSH_URL="$HOME/.securityrobot/push_url"
+notify() {
+  [ -f "$PUSH_URL" ] && curl -s -m 8 -H "Title: Security Robot" --data-binary "$1" "$(cat "$PUSH_URL")" >/dev/null
+  return 0
+}
+
+if [ "$AUTH" -eq 0 ]; then
+  LABEL="com.securityrobot.armed"
+  if launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1; then
+    launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true    # TERM → clean finalize
+    echo "🔒 Disarmed (Touch ID). Recording stopped; the current file is finalized."
+    notify "🔴 Disarmed by Touch ID at $(date +%H:%M:%S)."
+  elif [ -n "$PID" ]; then
+    kill -TERM "$PID" 2>/dev/null || true
+    echo "🔒 Disarmed (Touch ID). Recording stopped; the current file is finalized."
+    notify "🔴 Disarmed by Touch ID at $(date +%H:%M:%S)."
+  else
+    echo "Not armed — nothing to stop."
+  fi
+  exit 0
+fi
+
+echo "❌ Disarm denied — Touch ID failed or was cancelled. Recording continues."
+notify "⚠️ Disarm attempt DENIED at $(date +%H:%M:%S) — photo captured."
+exit 1

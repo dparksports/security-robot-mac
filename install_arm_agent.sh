@@ -1,0 +1,122 @@
+#!/bin/bash
+# Keep the armed session running, whatever happens (a per-user LaunchAgent).
+#
+#   install_arm_agent.sh              install and start recording now
+#   install_arm_agent.sh disarm       stop recording (agent stays installed)
+#   install_arm_agent.sh arm          start recording again
+#   install_arm_agent.sh --print      print the launchd plist instead of installing
+#   install_arm_agent.sh uninstall    remove the agent entirely
+#
+# launchd relaunches the session whenever it dies — crash, kill -9, Ctrl+C,
+# closed Terminal, logout — and starts it again at every login. Stopping is
+# therefore deliberate: ./disarm (Touch ID) or this script's disarm.
+# The recorder itself still handles sleep: camera stops, footage finalizes,
+# and it resumes on wake.
+#
+# Camera note: the recorder carries its own bundle identity, so its existing
+# camera grant applies from launchd. The install verifies frames actually
+# flow and tells you if the Mac refuses (then the GUI app — a real .app —
+# is the always-armed fallback).
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")"
+ROOT="$(pwd)"
+LABEL="com.securityrobot.armed"
+ACTION="install"
+case "${1:-}" in
+  "")        ;;
+  --print)   ACTION="print" ;;
+  disarm)    ACTION="disarm" ;;
+  arm)       ACTION="arm" ;;
+  uninstall) ACTION="uninstall" ;;
+  *) echo "usage: $0 [--print|disarm|arm|uninstall]"; exit 1 ;;
+esac
+
+PY="$ROOT/.venv/bin/python"
+PLIST="$HOME/Library/LaunchAgents/${LABEL}.plist"
+LOG="$ROOT/armed_session.log"
+mkdir -p "$ROOT/night_playback"
+
+write_plist() {
+  cat <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>$LABEL</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>$ROOT/run_timelapse.sh</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>$ROOT</string>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+    <key>ProcessType</key>
+    <string>Adaptive</string>
+    <key>StandardOutPath</key>
+    <string>$LOG</string>
+    <key>StandardErrorPath</key>
+    <string>$LOG</string>
+</dict>
+</plist>
+EOF
+}
+
+GUI="$(id -u)"
+load() {
+  launchctl bootout "gui/$GUI/$LABEL" 2>/dev/null || true
+  launchctl bootstrap "gui/$GUI" "$PLIST" 2>/dev/null || launchctl load -w "$PLIST"
+}
+unload() {
+  launchctl bootout "gui/$GUI/$LABEL" 2>/dev/null || launchctl unload "$PLIST" 2>/dev/null || true
+}
+
+case "$ACTION" in
+  print)
+    write_plist
+    ;;
+  uninstall)
+    unload
+    rm -f "$PLIST"
+    echo "🗑  removed $LABEL — no auto-arm; recording is started by hand: ./run_timelapse.sh"
+    ;;
+  disarm)
+    unload
+    sleep 2
+    pkill -TERM -x timelapse 2>/dev/null || true
+    echo "🔒 Disarmed — recording stopped (file finalized)."
+    echo "   Re-arm with: $0 arm   · the agent stays installed for the next login."
+    ;;
+  arm)
+    [ -f "$PLIST" ] || { echo "❌ not installed — run: $0"; exit 1; }
+    load
+    launchctl kickstart -k "gui/$GUI/$LABEL" 2>/dev/null || true
+    echo "🟢 Armed — recording restarted."
+    ;;
+  install)
+    [ -x "$ROOT/.venv/bin/python" ] || { echo "❌ .venv not found — run ./detect.sh once first."; exit 1; }
+    mkdir -p "$HOME/Library/LaunchAgents"
+    write_plist > "$PLIST"
+    plutil -lint "$PLIST" >/dev/null
+    unload
+    load
+    echo "✅ installed $LABEL — the armed session now survives kills, closed windows, logouts and reboots."
+    echo "--- checking the camera flows from launchd (6 s)…"
+    sleep 6
+    if grep -q "Camera access denied" "$LOG" 2>/dev/null; then
+      echo "⚠️  the camera was DENIED from the agent — see armed_session.log."
+      echo "    Fallback: the GUI app (a real .app) holds its own camera grant: open SecurityRobotMac/build/SecurityRobotMac.app"
+    elif grep -q "Time-lapse started" "$LOG" 2>/dev/null; then
+      echo "🎥 verified: frames are flowing. Disarm with Touch ID: ./disarm   · re-arm: $0 arm"
+      echo "    Log: armed_session.log · recordings land in recordings/<day>/"
+    else
+      echo "ℹ️  still starting — check armed_session.log in a moment for 'Time-lapse started'."
+    fi
+    echo "    Remove it with: $0 uninstall"
+    ;;
+esac

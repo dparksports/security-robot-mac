@@ -108,6 +108,21 @@ Or you can use the provided bash scripts for continuous looping:
 
 Segments land in `recordings/<day>/` — one folder per day, created as they are written, so reclaiming disk space is a folder per day. A new file every hour by default (`~1 GB`, `--rotation SECONDS` to change — the flag passes straight through the script); shorter rotations, e.g. `--rotation 900` for quarter-hourly files, cost more interruptions recovery only after a hard power loss. Sound-triggered sessions (below) nest under `security/`. The analysis tools find recordings in either layout, including files loose in this folder from older sessions.
 
+### Arming & disarming
+
+With the always-on agent installed, recording survives crashes, `kill -9`, closed Terminal windows, logouts and reboots — launchd relaunches it within seconds, at every login too:
+
+```bash
+./install_arm_agent.sh     # arm: installs the agent and starts recording now
+./disarm                   # stop — gated by Touch ID (see below)
+./arm                      # start again
+./install_arm_agent.sh uninstall    # remove the agent entirely
+```
+
+`./disarm` asks for **Touch ID — no password**: on success an audit photo of the room is saved into `recordings/<day>/` next to the footage, then recording stops cleanly. A denied attempt (wrong finger, or cancel) saves the photo too, keeps recording, and — if you set up the push URL — notifies your phone: *disarm attempt denied, photo captured*. The photo is the evidence a forced disarm can't hide; it names nobody, it just shows the room at that second (watermark included). `./arm` re-arms without asking. `Disarm.command` / `Arm.command` are the double-clickable versions, and `security_auth --check` reports whether Touch ID is usable on this Mac.
+
+Push notifications (opt-in via `~/.securityrobot/push_url`) fire for the whole lifecycle: **armed** (recording started), **locked** (system sleep — recording pauses), **unlocked** (wake — recording resumes), **unarmed** (stopped), plus the snapshot and denied-disarm alerts above.
+
 ### 3. Graceful Exit
 Press `Ctrl+C` once to gracefully terminate recording. The script will safely finalize the `moov` container atom to ensure the `.mov` file is valid and playable before exiting.
 

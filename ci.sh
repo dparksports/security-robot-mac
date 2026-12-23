@@ -24,6 +24,7 @@ run "build timelapse" swiftc timelapse.swift -o timelapse \
 run "typecheck timelapse_security" swiftc -typecheck timelapse_security.swift
 run "typecheck clock" swiftc -typecheck clock.swift
 run "build stamp_templates" swiftc stamp_templates.swift -o stamp_templates
+run "build security_auth" swiftc security_auth.swift -o security_auth
 
 # Mac GUI app: typecheck via the swiftc path (works with command line tools);
 # full .app assembly is SecurityRobotMac/build_app.sh.
@@ -61,6 +62,7 @@ run "lint mac app plist" plutil -lint SecurityRobotMac/Info-Mac.plist
 # Shell scripts: syntax only
 for f in *.sh; do run "bash -n $f" bash -n "$f"; done
 for f in *.command; do [ -e "$f" ] && run "bash -n $f" bash -n "$f"; done
+for f in arm disarm; do [ -e "$f" ] && run "bash -n $f" bash -n "$f"; done
 run "bash -n build_app.sh" bash -n SecurityRobotMac/build_app.sh
 
 # Python: compile without executing

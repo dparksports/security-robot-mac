@@ -1,0 +1,14 @@
+#!/bin/bash
+# Arm the recording: restart the always-on agent if it is installed. Without
+# the agent, recording is started by hand: ./run_timelapse.sh
+cd "$(dirname "${BASH_SOURCE[0]}")"
+LABEL="com.securityrobot.armed"
+if launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1; then
+  launchctl kickstart -k "gui/$(id -u)/$LABEL" 2>/dev/null \
+    || launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/$LABEL.plist"
+  echo "🟢 Armed — recording restarted."
+else
+  echo "The armed agent is not installed (install it: ./install_arm_agent.sh)."
+  echo "Arm by hand: ./run_timelapse.sh"
+  exit 1
+fi
