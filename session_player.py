@@ -4,7 +4,11 @@ Session Player — scrub a whole recording run as one video
 =========================================================
 Builds a scrubbable video from a folder of continuous `timelapse_*.mov`
 recordings, and a player page for it, so a night of hourly files plays and
-scrubs like one clip with wall-clock times on the bar.
+scrubs like one clip with wall-clock times on the bar. It also builds one
+player per armed session of the Mac GUI app (SecurityRobotMac): those sessions
+live in `~/Library/Application Support/SecurityRobotMac/Recordings/session-*/`
+and are read-only here — one armed period is one player, its events come from
+the session's own event log.
 
 How it works
 1. Index: each file's start time comes from its name and its true duration from
@@ -32,7 +36,8 @@ The recordings are left alone: the stitched video is a derived copy, rebuilt
 only when the set of recordings changes.
 
 Usage:
-    .venv/bin/python session_player.py                     # every timelapse_*.mov here
+    .venv/bin/python session_player.py                     # every timelapse_*.mov here,
+                                                           #   plus every armed app session
     .venv/bin/python session_player.py --open               # … and open the viewer page
     .venv/bin/python session_player.py --quality original   # lossless full-size copy
     ./detect.sh --play                                     # detect, then play
@@ -61,13 +66,25 @@ OUTPUT_DIR = "night_playback"
 DEFAULT_GAP_THRESHOLD = 30.0   # seconds; shorter seams between files are rotation overhead
 DEFAULT_RUN_GAP = 3600.0       # seconds; recordings farther apart than this are separate runs
 DEFAULT_SERVE_PORT = 8765
-RUN_NAME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$")   # folders this tool wrote
+# Folders this tool wrote — CLI runs are named by start time; a run built from an armed
+# session of the Mac GUI app keeps that session's `session-` name.
+RUN_NAME_RE = re.compile(r"^(?:session-)?\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$")
 PROXY_WIDTH = 480              # pixels; height follows the video
 PROXY_CRF = 28
 EVENT_PADDING = 15.0           # seconds kept either side of an event in "activity only" mode
 
+# Armed sessions of the Mac GUI app (SecurityRobotMac): one folder per arm, written to
+# Application Support and read-only from here — the app treats an unlisted file inside a
+# session folder as tampering.
+APP_RECORDINGS_ROOT = os.path.expanduser("~/Library/Application Support/SecurityRobotMac/Recordings")
+APP_SESSION_RE = re.compile(r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$")
+RECENT_WRITE_GRACE = 120.0     # seconds; a rec-*.mov modified this recently may still be open
+
 # (icon, colour, label) per event kind — kinds come from detect_intrusion.py's events file
+# and, for armed sessions of the Mac GUI app, from their events.jsonl (person/motion/sound)
 EVENT_STYLES = {
+    "person": ("🧍", "#ef4444", "Person"),
+    "motion": ("🟡", "#eab308", "Motion"),
     "movement": ("🔴", "#ef4444", "Movement"),
     "presence": ("🟠", "#f97316", "Presence"),
     "trigger": ("🔴", "#ef4444", "Trigger clip"),
@@ -125,6 +142,8 @@ video{max-width:100%;max-height:100%;display:block}
 .ev .k{font-size:11.5px;color:var(--dim);margin-top:1px}
 .ev .k b{font-weight:600}
 .ev .d{font-size:11px;color:var(--dim);margin-top:1px}
+.ev .thumb{width:64px;height:40px;object-fit:cover;border-radius:5px;flex-shrink:0;margin-left:auto;
+           border:1px solid var(--border)}
 .empty{padding:14px;color:var(--dim);font-size:12.5px;line-height:1.5}
 footer{flex-shrink:0;background:var(--surf);border-top:1px solid var(--border);padding:8px 16px 12px}
 #legend{display:flex;gap:16px;font-size:11.5px;color:var(--dim);margin-bottom:4px;flex-wrap:wrap}
@@ -456,7 +475,7 @@ if (DATA.notes && DATA.notes.length) {
   $('warn').style.display = 'block';
   $('warn').textContent = DATA.notes.join(' ');
 }
-if (!DATA.events.length) { $('act').disabled = true; $('act').title = 'No events file — run detect_intrusion.py first'; }
+if (!DATA.events.length) { $('act').disabled = true; $('act').title = DATA.events_hint || 'No events file — run detect_intrusion.py first'; }
 $('range').innerHTML = `<b>${fmtDay(WIN.start)} ${fmtClock(WIN.start)}</b> → <b>${fmtDay(WIN.end)} ${fmtClock(WIN.end)}</b>` +
   ` · recorded ${fmtDur(DATA.recorded)} · ${DATA.gaps} gap${DATA.gaps === 1 ? '' : 's'} · ${DATA.events.length} events`;
 if (DATA.events.length) {
@@ -466,14 +485,17 @@ if (DATA.events.length) {
     row.innerHTML = `<div class="ico" style="color:${e.color}">${e.icon}</div><div>` +
       `<div class="t">${fmtDay(e.t).split(',')[0]} ${fmtClock(e.t)}</div>` +
       `<div class="k"><b style="color:${e.color}">${e.label}</b>${e.score ? ` · ${e.score.toFixed(0)}%` : ''}` +
-      `${e.end > e.t + 1 ? ` · ${fmtDur(e.end - e.t)}` : ''}</div><div class="d">${e.detail || ''}</div></div>`;
+      `${e.end > e.t + 1 ? ` · ${fmtDur(e.end - e.t)}` : ''}</div><div class="d">${e.detail || ''}</div></div>` +
+      (e.thumb ? `<img class="thumb" src="${e.thumb}" alt="event thumbnail" loading="lazy">` : '');
     row.title = e.peak > e.t + 0.5 ? 'Open on the busiest or brightest second of the event' : '';
     row.onclick = () => { seekWall(e.peak, false); row.scrollIntoView({block: 'nearest', behavior: 'smooth'}); };
     $('evlist').appendChild(row);
   });
 } else {
-  $('evlist').innerHTML = '<div class="empty">No events to show. Run <code>detect_intrusion.py --timelapse …</code> ' +
-    'and pass its events file with <code>--events</code> to pin motion, sound and lighting events here.</div>';
+  $('evlist').innerHTML = DATA.events_hint
+    ? `<div class="empty">${DATA.events_hint}</div>`
+    : '<div class="empty">No events to show. Run <code>detect_intrusion.py --timelapse …</code> ' +
+      'and pass its events file with <code>--events</code> to pin motion, sound and lighting events here.</div>';
 }
 video.addEventListener('loadedmetadata', () => {
   const drift = Math.abs(video.duration - DATA.video.duration);
@@ -488,7 +510,7 @@ video.addEventListener('loadedmetadata', () => {
     $('warn').textContent = `Only the first ${fmtDur(seekableTo)} of the video can be seeked here. ` +
       `Open the page by double-clicking it, or serve it with: session_player.py --serve`;
   }
-  const first = DATA.events.find(e => ['movement', 'presence', 'saturated', 'trigger'].includes(e.kind));
+  const first = DATA.events.find(e => ['person', 'movement', 'presence', 'motion', 'saturated', 'trigger'].includes(e.kind));
   seekWall(first ? first.t - 2 : WIN.start, false);
 });
 </script>
@@ -555,32 +577,45 @@ def on_wall_clock(timeline, entries):
 
 
 def stream_params(ffprobe, path):
-    """What a filler clip must match to sit beside the recordings in a lossless stitch."""
+    """What a filler clip must match to sit beside the recordings in a lossless stitch:
+    geometry, the video time base, the audio layout, and the codec."""
     width, height, _duration = video_geometry(ffprobe, path)
     timescale, rate, channels = 600, 44100, 1
+    codec, has_audio = "h264", False
     for stream in ffprobe_json(ffprobe, path, "-show_streams").get("streams", []):
         base = str(stream.get("time_base", ""))
-        if stream.get("codec_type") == "video" and "/" in base:
-            timescale = int(base.split("/")[1])
+        if stream.get("codec_type") == "video":
+            if "/" in base:
+                timescale = int(base.split("/")[1])
+            codec = str(stream.get("codec_name") or codec)
         elif stream.get("codec_type") == "audio":
+            has_audio = True
             rate, channels = int(stream.get("sample_rate", rate)), int(stream.get("channels", channels))
-    return width, height, timescale, rate, channels
+    return width, height, timescale, rate, channels, codec, has_audio
 
 
 def make_filler(ffmpeg, path, seconds, params):
     """Black and silence, exactly `seconds` long, framed in red: "no footage"."""
-    width, height, timescale, rate, channels = params
+    width, height, timescale, rate, channels, codec, has_audio = params
     border = max(6, round(width * 0.014))
-    layout = "mono" if channels == 1 else "stereo"
     base = [ffmpeg, "-v", "error", "-y",
-            "-f", "lavfi", "-i", f"color=c=black:s={width}x{height}:r=1",
-            "-f", "lavfi", "-i", f"anullsrc=channel_layout={layout}:sample_rate={rate}",
-            "-t", f"{seconds:.3f}"]
+            "-f", "lavfi", "-i", f"color=c=black:s={width}x{height}:r=1"]
+    if has_audio:
+        layout = "mono" if channels == 1 else "stereo"
+        base += ["-f", "lavfi", "-i", f"anullsrc=channel_layout={layout}:sample_rate={rate}"]
+    base += ["-t", f"{seconds:.3f}"]
     # No B-frames and the recordings' time base: the concat demuxer takes packets in
-    # stored order and rescales by time base, so a filler that differs scrambles the timeline.
-    tail = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p", "-bf", "0",
-            "-video_track_timescale", str(timescale),
-            "-c:a", "aac", "-ar", str(rate), "-ac", str(channels), "-b:a", "128k", path]
+    # stored order and rescales by time base, so a filler that differs scrambles the
+    # timeline. The filler's codec matches the recordings' too — the concat demuxer
+    # wants one codec per stream even when it re-encodes.
+    if codec == "hevc":
+        vcodec = ["-c:v", "libx265", "-tag:v", "hvc1", "-preset", "veryfast", "-crf", "28"]
+    else:
+        vcodec = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18"]
+    tail = vcodec + ["-pix_fmt", "yuv420p", "-bf", "0", "-video_track_timescale", str(timescale)]
+    if has_audio:
+        tail += ["-c:a", "aac", "-ar", str(rate), "-ac", str(channels), "-b:a", "128k"]
+    tail.append(path)
     marked = base + ["-vf", f"drawbox=x=0:y=0:w=iw:h=ih:color=0xDC2626:t={border}"] + tail
     result = subprocess.run(marked, capture_output=True, timeout=600)
     if result.returncode != 0:                       # a build without drawbox: plain black
@@ -617,11 +652,12 @@ def stitch(ffmpeg, ffprobe, entries, holes, work_dir, out_path, quality, proxy_w
     else:
         # passthrough keeps the recordings' ~1 fps timing; ffmpeg's default would
         # repeat frames to fill the 15/30 fps rate the container advertises.
-        channels = min(params[4], 2)
         cmd += ["-vf", f"scale={proxy_width}:-2:flags=area", "-fps_mode", "passthrough",
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", str(PROXY_CRF), "-g", "1", "-bf", "0",
-                "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "32k", "-ac", str(channels),
-                "-movflags", "+faststart", out_path]
+                "-pix_fmt", "yuv420p", "-movflags", "+faststart"]
+        if params[6]:                               # a session recorded without a mic has no audio
+            cmd += ["-c:a", "aac", "-b:a", "32k", "-ac", str(min(params[4], 2))]
+        cmd.append(out_path)
     print(f"   stitching {len(pieces)} pieces → {os.path.basename(out_path)} …", flush=True)
     result = subprocess.run(cmd, capture_output=True, timeout=6 * 3600)
     if result.returncode != 0:
@@ -667,6 +703,184 @@ def load_events(path, window):
                        "file": event.get("file", "")})
     events.sort(key=lambda event: (event["t"], event["end"]))
     return events, darkness
+
+
+# ── armed sessions of the Mac GUI app (SecurityRobotMac) ─────────────────────
+
+def app_segment_start(path):
+    """The wall-clock start in a rec-YYYYMMDD-HHMMSS.mov name, or None."""
+    match = re.match(r"^rec-(\d{8}-\d{6})\.mov$", os.path.basename(path))
+    if not match:
+        return None
+    try:
+        return datetime.strptime(match.group(1), "%Y%m%d-%H%M%S")
+    except ValueError:
+        return None
+
+
+def app_session_mode(session_dir):
+    """The armed session's recording mode from the manifest header — 'events',
+    'continuous' or 'monitor' — or None when there is no readable manifest."""
+    try:
+        with open(os.path.join(session_dir, "manifest.jsonl")) as handle:
+            for line in handle:
+                line = line.strip()
+                if not line:
+                    continue
+                match = re.search(r"mode=(\S+)", str(json.loads(line).get("info")))
+                return match.group(1) if match else None
+    except (OSError, json.JSONDecodeError):
+        pass
+    return None
+
+
+def app_entry(ffprobe, path):
+    """One rec-*.mov segment of an armed session as a run entry, or None.
+
+    The start time comes from the signed sidecar the app writes beside every sealed
+    segment (`startWallClock`, unix seconds) — the same source the app's own
+    Recordings browser trusts. A segment without a sidecar is a crash leftover: it
+    counts only when it is not being written right now, is timed from its name, and
+    is flagged unsigned."""
+    _width, _height, duration = video_geometry(ffprobe, path)
+    if duration <= 0:
+        return None
+    start, signed = None, False
+    try:
+        with open(path + ".sig.json") as handle:
+            start = datetime.fromtimestamp(json.load(handle)["record"]["startWallClock"])
+            signed = True
+    except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError, OverflowError):
+        pass
+    if not signed:
+        try:
+            age = datetime.now().timestamp() - os.stat(path).st_mtime
+        except OSError:
+            return None
+        if age < RECENT_WRITE_GRACE:
+            return None                       # an armed session is writing this one right now
+        start = app_segment_start(path)
+        if start is None:
+            return None
+    has_audio = any(stream.get("codec_type") == "audio"
+                    for stream in ffprobe_json(ffprobe, path, "-show_streams").get("streams", []))
+    return {"path": os.path.abspath(path), "file": os.path.basename(path), "start": start,
+            "duration": duration, "wall": duration, "clock": None, "signed": signed,
+            "has_audio": has_audio}
+
+
+def load_app_sessions(ffprobe, root, gap_threshold):
+    """Every armed session of the Mac GUI app under `root`, oldest last: each
+    {name, session_dir, root, mode, unsigned, entries, holes}.
+
+    One armed period is one run — a session folder is never split by --run-gap,
+    whatever sleeps and wakes happened inside it. Segments with no sidecar that were
+    modified recently are skipped as still being written (an armed session's open
+    segment); they join the player once sealed, on a later rebuild."""
+    sessions = []
+    for path in sorted(glob.glob(os.path.join(root, "session-*"))):
+        name = os.path.basename(path)
+        if not os.path.isdir(path) or not name.startswith("session-"):
+            continue
+        suffix = name[len("session-"):]
+        if not APP_SESSION_RE.match(suffix):
+            continue
+        mode = app_session_mode(path)
+        if mode == "monitor":
+            print(f"   ⏸  {name}: monitor mode records nothing — skipped")
+            continue
+        entries, unsigned, open_segments = [], 0, 0
+        for segment in sorted(glob.glob(os.path.join(path, "rec-*.mov"))):
+            entry = app_entry(ffprobe, segment)
+            if entry is None:
+                open_segments += 1
+                continue
+            if not entry["signed"]:
+                unsigned += 1
+            entries.append(entry)
+        if not entries:
+            print(f"   ⚠️  {name}: no sealed segment yet — skipped")
+            continue
+        if len({entry["has_audio"] for entry in entries}) > 1:
+            print(f"   ⚠️  {name}: some segments have audio and some do not — the stitch "
+                  f"needs one layout, so this session is skipped")
+            continue
+        entries.sort(key=lambda entry: entry["start"])
+        holes = []
+        for previous, current in zip(entries, entries[1:]):
+            hole = (current["start"] - (previous["start"] + timedelta(seconds=previous["wall"]))).total_seconds()
+            holes.append(hole if hole >= gap_threshold else 0.0)
+        note = f" ({open_segments} still being written — they join on a later rebuild)" if open_segments else ""
+        print(f"   🔒 {name}: {len(entries)} segment(s), mode {mode or 'unknown'}{note}")
+        sessions.append({"name": "session-" + suffix, "session_dir": path, "root": root,
+                         "mode": mode or "", "unsigned": unsigned, "entries": entries, "holes": holes})
+    return sessions
+
+
+def load_app_events(session_dir, record_root, window, thumbs_dir):
+    """A session's own event log (events.jsonl), pinned to the run's window.
+
+    The app records person/motion/sound events while armed, each with a JPEG
+    thumbnail under the session's thumbnails/ folder, referenced by a path relative
+    to the Recordings root. Thumbnails are copied into the run folder — a derived
+    copy; nothing is written into the session folder itself, which the app treats
+    as tampering."""
+    events = []
+    try:
+        with open(os.path.join(session_dir, "events.jsonl")) as handle:
+            lines = handle.read().splitlines()
+    except OSError:
+        return events
+    os.makedirs(thumbs_dir, exist_ok=True)
+    abs_root, real_root = os.path.abspath(record_root), os.path.realpath(record_root)
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            raw = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        style = EVENT_STYLES.get(raw.get("kind"))
+        if not style:
+            continue
+        try:
+            when = float(raw["timestamp"])
+            moment = datetime.fromtimestamp(when)
+        except (KeyError, TypeError, ValueError, OverflowError, OSError):
+            continue
+        if not window[0] - timedelta(seconds=5) <= moment <= window[1] + timedelta(seconds=5):
+            continue
+        icon, color, label = style
+        kind = raw["kind"]
+        score, detail = 0.0, ""
+        if kind == "person":
+            score = float(raw.get("score") or 0.0) * 100.0     # a confidence in 0–1, shown as %
+        elif kind == "motion":
+            score = float(raw.get("score") or 0.0)             # already changed-pixels %
+        elif kind == "sound":
+            detail = f"{float(raw.get('score') or 0.0):+.0f} dB"
+        thumb = ""
+        reference = raw.get("thumbnail")
+        if reference:
+            joined = os.path.join(record_root, str(reference))
+            # The reference must stay inside the Recordings root: lexically (a ".." in
+            # the path) or resolved (a symlink planted inside the root).
+            inside = (os.path.abspath(joined).startswith(abs_root + os.sep)
+                      or os.path.realpath(joined).startswith(real_root + os.sep))
+            if inside and os.path.isfile(joined):
+                target = os.path.join(thumbs_dir, os.path.basename(joined))
+                if not os.path.exists(target):
+                    try:
+                        shutil.copyfile(joined, target)
+                    except OSError:
+                        target = None
+                thumb = f"thumbs/{os.path.basename(joined)}" if target else ""
+        events.append({"t": when, "end": when, "kind": kind, "icon": icon, "color": color,
+                       "label": label, "score": score, "peak": when, "detail": detail,
+                       "file": str(raw.get("segment") or ""), "thumb": thumb})
+    events.sort(key=lambda event: (event["t"], event["end"]))
+    return events
 
 
 class RangeHandler(http.server.SimpleHTTPRequestHandler):
@@ -800,7 +1014,7 @@ def split_runs(entries, holes, run_gap):
     return runs
 
 
-def build_run(ffmpeg, ffprobe, entries, holes, run_dir, args):
+def build_run(ffmpeg, ffprobe, entries, holes, run_dir, args, source="recorder", app=None):
     """One run: its video (reused when its recordings are unchanged), its timeline and
     its page. Returns (the page's path, a summary for the viewer)."""
     os.makedirs(run_dir, exist_ok=True)
@@ -840,7 +1054,16 @@ def build_run(ffmpeg, ffprobe, entries, holes, run_dir, args):
 
     stitched = timeline                           # as the video was built, kept for the next run
     timeline = on_wall_clock(timeline, entries)
-    events, darkness = load_events(args.events, window)
+    if app:                                       # an armed app session brings its own events
+        events = load_app_events(app["session_dir"], app["root"], window,
+                                 os.path.join(run_dir, "thumbs"))
+        darkness = {}
+        events_from, empty_note = "the app's event log", " (none recorded while armed)"
+    else:
+        events, darkness = load_events(args.events, window)
+        events_from, empty_note = args.events, (" (no events file — run detect_intrusion.py first)"
+                                                if not os.path.exists(args.events)
+                                                else " (none fall inside this run's time range)")
     for segment in timeline:
         if not segment["g"]:
             segment["dark"] = darkness.get(segment["f"], 0.0)
@@ -848,6 +1071,12 @@ def build_run(ffmpeg, ffprobe, entries, holes, run_dir, args):
     if drifted:
         print(f"        🕐 {', '.join(entry['file'] for entry in drifted)}: recorded by an earlier recorder, "
               f"whose timeline runs behind the wall clock — the bar follows the clock on its frames")
+    notes = [f"{entry['file']} was recorded by an earlier recorder whose own timeline runs up to "
+             f"{entry['clock'][-1][1] / 60:.0f} min behind the wall clock; the bar follows the clock "
+             f"on its frames." for entry in drifted]
+    if app and app["unsigned"]:
+        notes.append(f"{app['unsigned']} segment(s) here have no signed sidecar — a crash leftover, "
+                     f"timed from their names; the app's Verify tab flags them.")
     data = {
         "window": {"start": epoch(window[0]), "end": epoch(window[1])},
         "recorded": recorded,
@@ -857,9 +1086,8 @@ def build_run(ffmpeg, ffprobe, entries, holes, run_dir, args):
         "pad": EVENT_PADDING,
         "segments": timeline,
         "events": events,
-        "notes": [f"{entry['file']} was recorded by an earlier recorder whose own timeline runs up to "
-                  f"{entry['clock'][-1][1] / 60:.0f} min behind the wall clock; the bar follows the clock "
-                  f"on its frames." for entry in drifted],
+        "events_hint": ("" if events else "The session recorded no events while armed.") if app else "",
+        "notes": notes,
     }
     json.dump({"signature": wanted, "video": video_name, "video_duration": expected, "segments": stitched},
               open(state_path, "w"), indent=1)
@@ -873,9 +1101,8 @@ def build_run(ffmpeg, ffprobe, entries, holes, run_dir, args):
 
     size = os.path.getsize(video_path)
     print(f"        video : {os.path.relpath(video_path)}  ({size / 1e9:.2f} GB, {fmt_span(expected)})")
-    note = "" if events else (" (no events file — run detect_intrusion.py first)" if not os.path.exists(args.events)
-                              else " (none fall inside this run's time range)")
-    print(f"        events: {len(events)} pinned from {args.events}{note}")
+    note = "" if events else empty_note
+    print(f"        events: {len(events)} pinned from {events_from}{note}")
 
     counts = {}
     for event in events:
@@ -891,7 +1118,12 @@ def build_run(ffmpeg, ffprobe, entries, holes, run_dir, args):
             "kinds": [counts[kind] for kind in sorted(counts, key=lambda k: -counts[k]["n"])],
             "dark": max((segment.get("dark", 0.0) for segment in timeline if not segment["g"]), default=0.0),
             "size": folder_size(run_dir),
-            "player": f"{os.path.basename(run_dir)}/session_player.html"}
+            "player": f"{os.path.basename(run_dir)}/session_player.html",
+            "source": source}
+    if app:
+        info["mode"] = app["mode"]
+        if app["unsigned"]:
+            info["unsigned"] = app["unsigned"]
     return html_path, info
 
 
@@ -926,7 +1158,8 @@ def prune_runs(out_dir, days, now=None):
         if not os.path.exists(os.path.join(path, "session.json")):
             continue
         try:
-            start = datetime.strptime(name, "%Y-%m-%d_%H-%M-%S")
+            start = datetime.strptime(name[len("session-"):] if name.startswith("session-") else name,
+                                      "%Y-%m-%d_%H-%M-%S")
         except ValueError:
             continue
         if start >= cutoff:
@@ -978,7 +1211,7 @@ footer{padding:0 22px 26px;color:var(--dim);font-size:11.5px;max-width:70em}
 </header>
 <div id="hint">Videos scrub only through the local server on this Mac. Start it with <code>.venv/bin/python session_player.py --serve</code> — or install it once with <code>install_view_server.sh</code>, and this page will just work.</div>
 <main id="cards"></main>
-<footer>Only the copies in night_playback/ can be deleted here — the timelapse recordings themselves are never touched, and a deleted video is rebuilt from them the next time it is asked for.</footer>
+<footer>Only the copies in night_playback/ can be deleted here — the recordings they were built from, in this folder or in the app's Application Support sessions, are never touched.</footer>
 <script>
 const DATA = __DATA__;
 const $ = id => document.getElementById(id);
@@ -1013,16 +1246,30 @@ function runCard(run) {
                  ...run.kinds.slice(0, 6).map(k => `<span class="chip" title="${k.label}">${k.icon}<span class="n">${k.n}</span></span>`)].join('');
   const gaps = run.gaps ? ` · <b style="color:var(--danger)">${run.gaps} gap${run.gaps === 1 ? '' : 's'} (${fmtDur(run.gap_seconds)})</b>` : '';
   const del = SERVED ? `<button class="del" onclick="deleteRun('${run.folder}', ${run.size})">Delete…</button>` : '';
+  const app = run.source === 'app';
+  const badge = app
+    ? `<div class="stat" style="color:#fbbf24">🔒 armed session of the SecurityRobotMac app${run.mode === 'events' ? ' — event clips, camera on only at triggers' : run.mode === 'continuous' ? ' — continuous recording' : ''}</div>`
+    : '';
+  const unsigned = run.unsigned
+    ? `<div class="stat">⚠️ <b>${run.unsigned}</b> unsigned segment${run.unsigned === 1 ? '' : 's'} — crash leftovers, flagged by the app's Verify tab</div>`
+    : '';
+  const noun = app ? 'segment' : 'recording';
   return `<div class="card" id="card-${run.folder}">
+    ${badge}
     <div class="when">${fmtDay(run.start)} ${fmtClock(run.start)} → ${fmtDay(run.end)} ${fmtClock(run.end)}</div>
-    <div class="stat"><b>${run.recordings}</b> recording${run.recordings === 1 ? '' : 's'} · <b>${fmtDur(run.recorded)}</b> recorded${gaps} · ${run.events} event${run.events === 1 ? '' : 's'}</div>
+    <div class="stat"><b>${run.recordings}</b> ${noun}${run.recordings === 1 ? '' : 's'} · <b>${fmtDur(run.recorded)}</b> recorded${gaps} · ${run.events} event${run.events === 1 ? '' : 's'}</div>
+    ${unsigned}
     <div class="chips">${chips}</div>
     <div class="foot"><span class="size">${fmtSize(run.size)}</span><a class="btn" href="${BASE}/${run.player}">Open player ▶</a>${del}</div>
   </div>`;
 }
 
 async function deleteRun(folder, size) {
-  if (!confirm(`Delete the derived video for ${folder}?\n\n${fmtSize(size)} of disk is freed. The recordings are NOT touched — the video is rebuilt from them the next time it is needed.`)) return;
+  const run = DATA.runs.find(r => r.folder === folder);
+  const caveat = run && run.source === 'app'
+    ? 'The armed session itself lives in Application Support and is NOT touched — though the app prunes sessions above its 5 GB cap, so a deleted player may not be rebuildable.'
+    : 'The recordings are NOT touched — the video is rebuilt from them the next time it is needed.';
+  if (!confirm(`Delete the derived video for ${folder}?\n\n${fmtSize(size)} of disk is freed. ${caveat}`)) return;
   try {
     const reply = await fetch(`${BASE}/delete`, {method: 'POST',
       headers: {'Content-Type': 'application/json'}, body: JSON.stringify({run: folder})});
@@ -1079,6 +1326,12 @@ def main():
                              "(default: none; the recordings themselves are never touched)")
     parser.add_argument("--events", default="intrusion_report.json",
                         help="Events file from detect_intrusion.py to pin on the timelines")
+    parser.add_argument("--app-sessions", nargs="?", const=APP_RECORDINGS_ROOT, default=None, metavar="DIR",
+                        help="Also build a player for every armed session the Mac app recorded, from "
+                             f"this Recordings root (default: {APP_RECORDINGS_ROOT}); with no recordings "
+                             "named on the command line the app's sessions are included anyway")
+    parser.add_argument("--no-app-sessions", action="store_true",
+                        help="Skip the app's armed sessions even when discovering recordings")
     parser.add_argument("--force", action="store_true", help="Rebuild videos even if the recordings are unchanged")
     parser.add_argument("--open", action="store_true", help="Open the viewer page when done")
     parser.add_argument("--serve", type=int, nargs="?", const=DEFAULT_SERVE_PORT, metavar="PORT",
@@ -1088,7 +1341,10 @@ def main():
 
     ffmpeg, ffprobe = resolve_binary("ffmpeg"), resolve_binary("ffprobe")
     files = args.files or sorted(glob.glob("recordings/*/timelapse_*.mov") + glob.glob("timelapse_*.mov"))
-    if not files:
+    app_root = None
+    if not args.no_app_sessions and (args.app_sessions or not args.files):
+        app_root = args.app_sessions or APP_RECORDINGS_ROOT
+    if not files and not app_root:
         sys.exit("❌ No recordings: pass timelapse_*.mov files, or run from the folder that holds them.")
     out_dir = os.path.abspath(args.output)
     os.makedirs(out_dir, exist_ok=True)
@@ -1099,14 +1355,31 @@ def main():
 
     print("🎬 Session Player")
     print("=" * 50)
-    entries, holes = index_recordings(ffprobe, files, args.gap_threshold)
-    if not entries:
-        sys.exit("❌ None of the files could be indexed.")
-    runs = split_runs(entries, holes, args.run_gap)
-    print(f"   {len(entries)} recordings in {len(runs)} run(s)")
-    built = [build_run(ffmpeg, ffprobe, run_entries, run_holes,
-                       os.path.join(out_dir, run_entries[0]["start"].strftime("%Y-%m-%d_%H-%M-%S")), args)
-             for run_entries, run_holes in runs]
+    runs = []                      # (entries, holes, folder name, armed-session dict or None)
+    entries, holes = index_recordings(ffprobe, files, args.gap_threshold) if files else ([], [])
+    for run_entries, run_holes in split_runs(entries, holes, args.run_gap):
+        runs.append((run_entries, run_holes, run_entries[0]["start"].strftime("%Y-%m-%d_%H-%M-%S"), None))
+    if files:
+        print(f"   {len(entries)} recordings in {len(runs)} run(s)")
+    if app_root:
+        if not os.path.isdir(app_root) and args.app_sessions:
+            print(f"⚠️  --app-sessions: nothing at {app_root} — skipped")
+        else:
+            for session in load_app_sessions(ffprobe, app_root, args.gap_threshold):
+                runs.append((session["entries"], session["holes"], session["name"], session))
+    if not runs:
+        if args.files:
+            sys.exit("❌ None of the given recordings could be indexed.")
+        sys.exit("❌ Nothing to play: no timelapse recordings here, and no armed app sessions.")
+    runs.sort(key=lambda run: run[0][0]["start"])
+    built = []
+    for run_entries, run_holes, name, session in runs:
+        run_dir = os.path.join(out_dir, name)
+        if session:
+            built.append(build_run(ffmpeg, ffprobe, run_entries, run_holes, run_dir, args,
+                                   source="app", app=session))
+        else:
+            built.append(build_run(ffmpeg, ffprobe, run_entries, run_holes, run_dir, args))
     index_path = build_index([info for _page, info in built], out_dir)
 
     print()

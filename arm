@@ -1,14 +1,49 @@
 #!/bin/bash
-# Arm the recording: restart the always-on agent if it is installed. Without
-# the agent, recording is started by hand: ./run_timelapse.sh
+# Arm the recording: start the always-on agent if it is installed.
+#   already recording → says so and changes nothing (your current segment survives)
+#   otherwise         → starts it, then verifies the camera actually streams
+#                         before claiming success. Without the agent installed,
+#                         arm by hand: open Arm.command, or ./run_timelapse.sh.
 cd "$(dirname "${BASH_SOURCE[0]}")"
 LABEL="com.securityrobot.armed"
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+LOG="$PWD/armed_session.log"
+
+# Idempotent: arming twice must not discard the segment in progress.
+if pgrep -x timelapse >/dev/null 2>&1; then
+  echo "🟢 Already armed — recording is running (pid $(pgrep -x timelapse | head -1)). Nothing changed."
+  exit 0
+fi
+
 if launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1; then
-  launchctl kickstart -k "gui/$(id -u)/$LABEL" 2>/dev/null \
-    || launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/$LABEL.plist"
-  echo "🟢 Armed — recording restarted."
+  # Loaded: restart the job (a stale or crashed instance gets a clean start).
+  BEFORE=$(date +%s)
+  launchctl kickstart -k "gui/$(id -u)/$LABEL" 2>/dev/null || true
+  launchctl bootstrap "gui/$(id -u)" "$PLIST" 2>/dev/null || true
+elif [ -f "$PLIST" ]; then
+  # Disarmed (./disarm unloads the agent): loading it IS arming.
+  BEFORE=$(date +%s)
+  launchctl bootstrap "gui/$(id -u)" "$PLIST" 2>/dev/null || launchctl load -w "$PLIST" 2>/dev/null || true
 else
   echo "The armed agent is not installed (install it: ./install_arm_agent.sh)."
-  echo "Arm by hand: ./run_timelapse.sh"
+  echo "Arm by hand: open Arm.command, or run ./run_timelapse.sh in a Terminal window."
   exit 1
 fi
+
+# Verify before claiming victory: the recorder recompiles (~10 s), then must
+# stay alive; if the camera was denied, say so instead of a false 🟢.
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  sleep 2
+  pgrep -x timelapse >/dev/null 2>&1 && break
+done
+if ! pgrep -x timelapse >/dev/null 2>&1; then
+  echo "❌ Arm failed — no recorder process started. Check $LOG"
+  exit 1
+fi
+if grep -q "Camera access denied" "$LOG" 2>/dev/null \
+   && [ "$(stat -f %m "$LOG" 2>/dev/null || echo 0)" -ge "$BEFORE" ]; then
+  echo "❌ The recorder started, but the camera was denied — recording cannot happen. See $LOG"
+  echo "   The GUI app (a real .app) holds its own camera grant: open SecurityRobotMac/build/SecurityRobotMac.app"
+  exit 1
+fi
+echo "🟢 Armed — recording (pid $(pgrep -x timelapse | head -1)); files land in recordings/<day>/."

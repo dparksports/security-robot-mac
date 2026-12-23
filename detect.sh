@@ -13,7 +13,8 @@
 #   ./detect.sh latest             analyze only the newest security session (or timelapse)
 #   ./detect.sh --gaps-only        coverage/watermark report only
 #   ./detect.sh --no-gaps          intrusion report only
-#   ./detect.sh --play             … and refresh the viewer (night_playback/index.html)
+#   ./detect.sh --play             … and refresh the viewer (night_playback/index.html),
+#                                    including the Mac app's armed sessions
 #   ./detect.sh --play --open      flags after --play go to the player, not the detector
 #   ./detect.sh --threshold 20 …   any other flags pass through to detect_intrusion.py
 #
@@ -27,6 +28,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 GAPS_ONLY=0
 NO_GAPS=0
 PLAY=0
+PLAY_ONLY=0                  # --play with no CLI recordings: skip the analyzers, still play
 MODE="all"
 
 # Leading special args, in any order; first non-special arg stops the scan
@@ -105,13 +107,14 @@ else
   for d in security/*/security_* security_*/; do SESS+=("${d%/}"); done
   for f in recordings/*/timelapse_*.mov timelapse_*.mov; do TL+=("$f"); done
   if [ ${#SESS[@]} -eq 0 ] && [ ${#TL[@]} -eq 0 ] && [ "$GAPS_ONLY" -eq 0 ]; then
-    echo "❌ No recordings found (recordings/<day>/ folders, security/ sessions, or loose)."
-    echo "   Run from the recordings folder, or pass --sessions / --timelapse flags."
     if [ "$PLAY" -eq 1 ]; then
-      echo "ℹ️  Nothing to analyze or play — recordings deleted, or the recorder has not been armed yet."
-      exit 0
+      echo "ℹ️  No timelapse recordings or security sessions to analyze — the player will still show the app's armed sessions."
+      PLAY_ONLY=1
+    else
+      echo "❌ No recordings found (recordings/<day>/ folders, security/ sessions, or loose)."
+      echo "   Run from the recordings folder, or pass --sessions / --timelapse flags."
+      exit 1
     fi
-    exit 1
   fi
 fi
 
@@ -135,12 +138,14 @@ if [ "$GAPS_ONLY" -eq 1 ]; then
   exec "$PY" detect_gaps.py "${GAPS[@]}"
 fi
 
-"$PY" detect_intrusion.py "${INTR[@]}" || true
+if [ "$PLAY_ONLY" -eq 0 ]; then
+  "$PY" detect_intrusion.py "${INTR[@]}" || true
 
-if [ "$NO_GAPS" -eq 0 ]; then
-  echo ""
-  echo "======================================================================="
-  "$PY" detect_gaps.py "${GAPS[@]}"
+  if [ "$NO_GAPS" -eq 0 ]; then
+    echo ""
+    echo "======================================================================="
+    "$PY" detect_gaps.py "${GAPS[@]}"
+  fi
 fi
 
 # ── 5. Session player ────────────────────────────────────────────────────
@@ -161,9 +166,17 @@ if [ "$PLAY" -eq 1 ]; then
     if [ "$previous" = "--output" ]; then EVENTS="${arg%.*}.json"; fi
     previous="$arg"
   done
-  if [ ${#PLAY_FILES[@]} -eq 0 ]; then
-    echo "ℹ️  --play stitches timelapse_*.mov recordings; none were selected."
+  # The app's armed sessions (Application Support) play beside the timelapse runs;
+  # --no-app-sessions passed after --play turns that off.
+  skip_app=0
+  for arg in ${PLAY_ARGS[@]+"${PLAY_ARGS[@]}"}; do
+    [ "$arg" = "--no-app-sessions" ] && skip_app=1
+  done
+  APP_ROOT="$HOME/Library/Application Support/SecurityRobotMac/Recordings"
+  if [ ${#PLAY_FILES[@]} -eq 0 ] && [ "$skip_app" -eq 0 ] && ! compgen -G "$APP_ROOT/session-*" >/dev/null; then
+    echo "ℹ️  Nothing to play — no timelapse recordings here, and no armed app sessions yet."
   else
-    "$PY" session_player.py ${PLAY_FILES[@]+"${PLAY_FILES[@]}"} --events "$EVENTS" ${PLAY_ARGS[@]+"${PLAY_ARGS[@]}"}
+    "$PY" session_player.py ${PLAY_FILES[@]+"${PLAY_FILES[@]}"} --app-sessions --events "$EVENTS" \
+      ${PLAY_ARGS[@]+"${PLAY_ARGS[@]}"}
   fi
 fi
