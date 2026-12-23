@@ -252,6 +252,7 @@ Each run gets its own folder under `night_playback/` (ignored by git), named by 
 
 - **Any time:** open `night_playback/index.html`. Scrubbing video needs a local server; the page checks for one and shows the command if it's down: `.venv/bin/python session_player.py --serve`.
 - **One double-click:** `view_today.command` refreshes detection, the reports, the players and the viewer, then opens the page (reusing the always-on server if it is installed, otherwise starting one for the session).
+- **One button:** on a served page, **🔄 Reconsolidate yesterday + today** rebuilds the last two days right from the viewer — unchanged videos are reused, newly sealed segments join their armed sessions, and events and thumbnails refresh. Older days whose player is missing are left out (the daily job's full pass builds those). The same scoping is on the command line: `session_player.py --days 2`.
 - **Automatically:** two optional per-user LaunchAgents, each removed by running it with `uninstall` and previewable with `--print`:
   - `install_view_server.sh [port]` keeps the viewer's server running (loopback only; restarts at login and if it ever exits). With it installed, the viewer is simply always openable — no Terminal.
   - `install_daily_view.sh [HH:MM] [days]` (default 09:00, keep 14 days) runs `./detect.sh --play --retention <days>` once a day. If the Mac is asleep at the appointed time, launchd runs it on the next wake. Analysis takes minutes and grows with how many recordings are kept.

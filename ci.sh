@@ -18,9 +18,17 @@ run() {
 
 echo "--- Local CI ---"
 
-# Swift: real build of the timelapse recorder (same flags as run_timelapse.sh)
-run "build timelapse" swiftc timelapse.swift -o timelapse \
-  -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker Info.plist
+# Swift: real build of the timelapse recorder (same two-step flags as
+# run_timelapse.sh — the macOS 27 linker rejects the old one-shot
+# -Xlinker -sectcreate plist embedding).
+run "build timelapse" bash -c '
+  set -e
+  swiftc -emit-object timelapse.swift -o timelapse.o
+  clang timelapse.o -o timelapse \
+    -Wl,-sectcreate,__TEXT,__info_plist,'"$(pwd)"'/Info.plist
+  rm -f timelapse.o
+  otool -s __TEXT __info_plist timelapse | grep -q "Contents of"
+'
 run "typecheck timelapse_security" swiftc -typecheck timelapse_security.swift
 run "typecheck clock" swiftc -typecheck clock.swift
 run "build stamp_templates" swiftc stamp_templates.swift -o stamp_templates
@@ -72,7 +80,7 @@ for f in *.py; do run "py_compile $f" python3 -I -m py_compile "$f"; done
 # (both need the venv's numpy; a fresh clone without one reports SKIP)
 PY=".venv/bin/python"
 if [ -x "$PY" ] && "$PY" -c "import numpy" >/dev/null 2>&1; then
-  run "import detection tools" "$PY" -c "import detect_intrusion, detect_gaps, scene_scan, session_player"
+  run "import detection tools" "$PY" -c "import detect_intrusion, detect_gaps, scene_scan, session_player, detect_roi"
   run "scene_scan selftest" "$PY" scene_scan.py --selftest
 else
   echo "=== import detection tools ... SKIP (no .venv with numpy)"

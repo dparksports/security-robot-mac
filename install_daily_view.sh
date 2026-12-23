@@ -55,7 +55,6 @@ write_plist() {
     <string>$LABEL</string>
     <key>ProgramArguments</key>
     <array>
-        <string>$PY</string>
         <string>$ROOT/detect.sh</string>
         <string>--play</string>
         <string>--retention</string>

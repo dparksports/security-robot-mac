@@ -1,20 +1,20 @@
 #!/bin/bash
 # Keep the recording viewer's local server running (a per-user LaunchAgent).
 #
-#   install_view_server.sh             install and start (port 8765)
+#   install_view_server.sh             install and start (port 8766)
 #   install_view_server.sh 8800        … on another port
 #   install_view_server.sh --print     print the launchd plist instead of installing
 #   install_view_server.sh uninstall   remove the agent and stop the server
 #
-# The server serves night_playback/ at http://127.0.0.1:8765/ — loopback only,
-# nothing leaves this Mac. With it running, night_playback/index.html and the
+# The server serves night_playback/ at http://127.0.0.1:8766/ — loopback only,
+# nothing leaves this Mac. Port 8765 is left to the tesla_tools dossier server. With it running, night_playback/index.html and the
 # per-run players work whenever you open them, no Terminal involved. It starts
 # at login and is restarted if it ever exits.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 ROOT="$(pwd)"
 LABEL="com.securityrobot.viewserver"
-PORT="8765"
+PORT="8766"
 ACTION="install"
 for arg in "$@"; do
   case "$arg" in

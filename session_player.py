@@ -58,6 +58,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 from datetime import datetime, timedelta
 
 from scene_scan import clock_offsets, ffprobe_json, on_the_clock, resolve_binary, start_time_of, video_geometry
@@ -65,7 +66,7 @@ from scene_scan import clock_offsets, ffprobe_json, on_the_clock, resolve_binary
 OUTPUT_DIR = "night_playback"
 DEFAULT_GAP_THRESHOLD = 30.0   # seconds; shorter seams between files are rotation overhead
 DEFAULT_RUN_GAP = 3600.0       # seconds; recordings farther apart than this are separate runs
-DEFAULT_SERVE_PORT = 8765
+DEFAULT_SERVE_PORT = 8766     # 8765 belongs to the tesla_tools dossier server
 # Folders this tool wrote — CLI runs are named by start time; a run built from an armed
 # session of the Mac GUI app keeps that session's `session-` name.
 RUN_NAME_RE = re.compile(r"^(?:session-)?\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$")
@@ -938,16 +939,21 @@ class RangeHandler(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *args):
         pass                                              # keep the terminal quiet
 
-    # ── derived-run deletion, for the viewer's "Delete…" button ──
-    # Only a page served by this server can delete (a file:// page cannot reach a
+    # ── viewer actions: derived-run deletion ("Delete…") and reconsolidation ("🔄 …") ──
+    # Only a page served by this server can post here (a file:// page cannot reach a
     # same-origin POST), the body must be application/json (a plain form post from
-    # a foreign page cannot be), and the name must be a folder this tool wrote —
-    # so the recordings themselves are never reachable here.
+    # a foreign page cannot be), and — for deletion — the name must be a folder this
+    # tool wrote, so the recordings themselves are never reachable here.
     allow_delete = False
+    allow_rebuild = False
 
     def do_POST(self):
-        if self.path != "/delete" or not self.allow_delete:
-            self.send_error(404, "Only /delete is posted")
+        if self.path == "/delete" and not self.allow_delete \
+                or self.path == "/reconsolidate" and not self.allow_rebuild:
+            self.send_error(404, "Only /delete and /reconsolidate are posted")
+            return
+        if self.path not in ("/delete", "/reconsolidate"):
+            self.send_error(404, "Only /delete and /reconsolidate are posted")
             return
         if (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
             self.send_error(415, "POST application/json")
@@ -956,7 +962,14 @@ class RangeHandler(http.server.SimpleHTTPRequestHandler):
             length = int(self.headers.get("Content-Length") or 0)
             payload = json.loads(self.rfile.read(length) or b"{}")
         except (ValueError, json.JSONDecodeError):
-            payload = {}
+            self.reply_json(400, {"error": "body must be JSON"})
+            return
+        if self.path == "/reconsolidate":
+            self.reconsolidate(payload)
+        else:
+            self.delete_run(payload)
+
+    def delete_run(self, payload):
         run = payload.get("run") if isinstance(payload, dict) else None
         root = os.path.realpath(self.directory)
         target = os.path.realpath(os.path.join(root, run or ""))
@@ -966,14 +979,40 @@ class RangeHandler(http.server.SimpleHTTPRequestHandler):
             self.reply_json(400, {"error": "outside the playback folder"})
         elif not os.path.isdir(target) or not os.path.exists(os.path.join(target, "session.json")):
             self.reply_json(404, {"error": "no such derived run — a run folder holds session.json"})
+        elif not _rebuild_lock.acquire(blocking=False):
+            self.reply_json(409, {"error": "a reconsolidation is running — try again once it finishes"})
         else:
-            size = folder_size(target)
-            shutil.rmtree(target)
-            remaining = [info for info in INDEX_RUNS if info["folder"] != run]
-            if remaining:
-                build_index(remaining, root)              # the page loses the card too
-            print(f"   🗑  deleted derived run {run} — {size / 1e9:.2f} GB freed (recordings untouched)")
-            self.reply_json(200, {"ok": True, "freed": size})
+            try:
+                size = folder_size(target)
+                shutil.rmtree(target)
+                remaining = [info for info in INDEX_RUNS if info["folder"] != run]
+                if remaining:
+                    build_index(remaining, root)          # the page loses the card too
+                print(f"   🗑  deleted derived run {run} — {size / 1e9:.2f} GB freed (recordings untouched)")
+                self.reply_json(200, {"ok": True, "freed": size})
+            finally:
+                _rebuild_lock.release()
+
+    def reconsolidate(self, payload):
+        days = payload.get("days", 2) if isinstance(payload, dict) else 2
+        if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 7:
+            self.reply_json(400, {"error": "days must be a whole number from 1 to 7"})
+            return
+        if not SERVE_STATE.get("args"):
+            self.reply_json(500, {"error": "no build state — restart the viewer server"})
+            return
+        if not _rebuild_lock.acquire(blocking=False):
+            self.reply_json(409, {"error": "a reconsolidation is already running"})
+            return
+        try:
+            print(f"\n   🔄 reconsolidating the last {days} day(s), asked from the viewer")
+            _page, players = consolidate(SERVE_STATE["args"], SERVE_STATE["ffmpeg"],
+                                         SERVE_STATE["ffprobe"], SERVE_STATE["out_dir"], days=days)
+            self.reply_json(200, {"ok": True, "days": days, "runs": len(players)})
+        except (Exception, SystemExit) as error:
+            self.reply_json(500, {"error": str(error) or error.__class__.__name__})
+        finally:
+            _rebuild_lock.release()
 
     def reply_json(self, code, payload):
         body = json.dumps(payload).encode()
@@ -1128,6 +1167,8 @@ def build_run(ffmpeg, ffprobe, entries, holes, run_dir, args, source="recorder",
 
 
 INDEX_RUNS = []                # the viewer's most recent summaries, so /delete can rewrite its page
+SERVE_STATE = {}               # args/ffmpeg/ffprobe/out_dir, so /reconsolidate can rebuild in-process
+_rebuild_lock = threading.Lock()   # one build at a time — /delete also waits out a running rebuild
 
 
 def folder_size(path):
@@ -1208,6 +1249,7 @@ footer{padding:0 22px 26px;color:var(--dim);font-size:11.5px;max-width:70em}
 <header>
   <h1>🎬 Recording Viewer</h1>
   <div class="sub" id="sub"></div>
+  <div style="margin-top:9px"><button id="recon" style="display:none" onclick="reconsolidate()">🔄 Reconsolidate yesterday + today</button></div>
 </header>
 <div id="hint">Videos scrub only through the local server on this Mac. Start it with <code>.venv/bin/python session_player.py --serve</code> — or install it once with <code>install_view_server.sh</code>, and this page will just work.</div>
 <main id="cards"></main>
@@ -1238,6 +1280,7 @@ function render() {
     `<a href="${href}">${name === 'intrusion' ? '🛡️ events report' : '🗺️ coverage report'}</a>`).join(' · ');
   $('sub').innerHTML = `updated ${DATA.generated.replace('T', ' · ')} · ${DATA.runs.length} run${DATA.runs.length === 1 ? '' : 's'} · ${fmtSize(DATA.total)} of derived video${reports ? ' · ' + reports : ''}`;
   $('hint').style.display = SERVED ? 'none' : 'block';
+  $('recon').style.display = SERVED ? 'inline-block' : 'none';
   $('cards').innerHTML = DATA.runs.map(runCard).join('');
 }
 
@@ -1281,6 +1324,20 @@ async function deleteRun(folder, size) {
   } catch (e) { alert('delete failed: ' + e); }
 }
 
+async function reconsolidate() {
+  const btn = $('recon');
+  if (!confirm('Reconsolidate yesterday + today?\n\nUnchanged videos are reused — newly sealed segments join their armed sessions, and events and thumbnails refresh. Older days whose player is missing on disk are left to the nightly 09:00 job.')) return;
+  btn.disabled = true; const label = btn.textContent; btn.textContent = 'Consolidating…';
+  try {
+    const reply = await fetch(`${BASE}/reconsolidate`, {method: 'POST',
+      headers: {'Content-Type': 'application/json'}, body: JSON.stringify({days: 2})});
+    const body = await reply.json().catch(() => ({}));
+    if (!reply.ok) alert(body.error || `reconsolidate failed (${reply.status})`);
+    else location.reload();                  // the server has rewritten this page on disk
+  } catch (e) { alert('reconsolidate failed: ' + e); }
+  btn.disabled = false; btn.textContent = label;
+}
+
 probe();
 </script>
 </body>
@@ -1306,6 +1363,66 @@ def build_index(runs, out_dir):
     return html_path
 
 
+def consolidate(args, ffmpeg, ffprobe, out_dir, days=None):
+    """Discover every run — recorder runs and armed sessions of the Mac app — build or
+    refresh each one's player, and rewrite the viewer page. Unchanged videos are reused
+    (signature match), so a refresh is cheap: newly sealed segments and fresh events
+    still join. With `days` set, only runs starting within the last `days` days are
+    built from scratch; older ones keep the players already on disk and are never
+    resurrected here (the daily job's full pass does that). Returns (the viewer page's
+    path, the [(page, summary)] built)."""
+    if days is None:
+        days = getattr(args, "days", 0) or 0
+    files = args.files or sorted(glob.glob("recordings/*/timelapse_*.mov") + glob.glob("timelapse_*.mov"))
+    app_root = None
+    if not args.no_app_sessions and (args.app_sessions or not args.files):
+        app_root = args.app_sessions or APP_RECORDINGS_ROOT
+    if not files and not app_root:
+        sys.exit("❌ No recordings: pass timelapse_*.mov files, or run from the folder that holds them.")
+
+    print("🎬 Session Player")
+    print("=" * 50)
+    runs = []                      # (entries, holes, folder name, armed-session dict or None)
+    entries, holes = index_recordings(ffprobe, files, args.gap_threshold) if files else ([], [])
+    for run_entries, run_holes in split_runs(entries, holes, args.run_gap):
+        runs.append((run_entries, run_holes, run_entries[0]["start"].strftime("%Y-%m-%d_%H-%M-%S"), None))
+    if files:
+        print(f"   {len(entries)} recordings in {len(runs)} run(s)")
+    if app_root:
+        if not os.path.isdir(app_root) and args.app_sessions:
+            print(f"⚠️  --app-sessions: nothing at {app_root} — skipped")
+        else:
+            for session in load_app_sessions(ffprobe, app_root, args.gap_threshold):
+                runs.append((session["entries"], session["holes"], session["name"], session))
+    runs.sort(key=lambda run: run[0][0]["start"])
+
+    if days > 0:
+        cutoff = (datetime.now() - timedelta(days=days - 1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        scoped = []
+        for run in runs:
+            run_entries, _run_holes, name, _session = run
+            if run_entries[0]["start"] < cutoff and not os.path.exists(os.path.join(out_dir, name, "session.json")):
+                print(f"   ⏭  {name}: older than {days} day(s) with no player yet — left out "
+                      f"(run without --days to build it)")
+                continue
+            scoped.append(run)
+        runs = scoped
+    if not runs:
+        if args.files:
+            sys.exit("❌ None of the given recordings could be indexed.")
+        sys.exit("❌ Nothing to play: no timelapse recordings here, and no armed app sessions.")
+
+    built = []
+    for run_entries, run_holes, name, session in runs:
+        run_dir = os.path.join(out_dir, name)
+        if session:
+            built.append(build_run(ffmpeg, ffprobe, run_entries, run_holes, run_dir, args,
+                                   source="app", app=session))
+        else:
+            built.append(build_run(ffmpeg, ffprobe, run_entries, run_holes, run_dir, args))
+    return build_index([info for _page, info in built], out_dir), built
+
+
 def main():
     parser = argparse.ArgumentParser(description="Scrub whole recording runs as one video each.")
     parser.add_argument("files", nargs="*",
@@ -1324,6 +1441,10 @@ def main():
     parser.add_argument("--retention", type=float, default=0.0, metavar="DAYS",
                         help="Delete derived runs older than this many days at each rebuild "
                              "(default: none; the recordings themselves are never touched)")
+    parser.add_argument("--days", type=int, default=0, metavar="DAYS",
+                        help="Only build runs starting within the last N days — older runs keep the "
+                             "players they already have, and are never rebuilt from scratch here "
+                             "(default: all days)")
     parser.add_argument("--events", default="intrusion_report.json",
                         help="Events file from detect_intrusion.py to pin on the timelines")
     parser.add_argument("--app-sessions", nargs="?", const=APP_RECORDINGS_ROOT, default=None, metavar="DIR",
@@ -1340,12 +1461,6 @@ def main():
     args = parser.parse_args()
 
     ffmpeg, ffprobe = resolve_binary("ffmpeg"), resolve_binary("ffprobe")
-    files = args.files or sorted(glob.glob("recordings/*/timelapse_*.mov") + glob.glob("timelapse_*.mov"))
-    app_root = None
-    if not args.no_app_sessions and (args.app_sessions or not args.files):
-        app_root = args.app_sessions or APP_RECORDINGS_ROOT
-    if not files and not app_root:
-        sys.exit("❌ No recordings: pass timelapse_*.mov files, or run from the folder that holds them.")
     out_dir = os.path.abspath(args.output)
     os.makedirs(out_dir, exist_ok=True)
     pruned, freed = prune_runs(out_dir, args.retention)
@@ -1353,34 +1468,7 @@ def main():
         print(f"   🗑  pruned {pruned} derived run(s) older than {args.retention:g} days — "
               f"{freed / 1e9:.2f} GB freed (recordings untouched)")
 
-    print("🎬 Session Player")
-    print("=" * 50)
-    runs = []                      # (entries, holes, folder name, armed-session dict or None)
-    entries, holes = index_recordings(ffprobe, files, args.gap_threshold) if files else ([], [])
-    for run_entries, run_holes in split_runs(entries, holes, args.run_gap):
-        runs.append((run_entries, run_holes, run_entries[0]["start"].strftime("%Y-%m-%d_%H-%M-%S"), None))
-    if files:
-        print(f"   {len(entries)} recordings in {len(runs)} run(s)")
-    if app_root:
-        if not os.path.isdir(app_root) and args.app_sessions:
-            print(f"⚠️  --app-sessions: nothing at {app_root} — skipped")
-        else:
-            for session in load_app_sessions(ffprobe, app_root, args.gap_threshold):
-                runs.append((session["entries"], session["holes"], session["name"], session))
-    if not runs:
-        if args.files:
-            sys.exit("❌ None of the given recordings could be indexed.")
-        sys.exit("❌ Nothing to play: no timelapse recordings here, and no armed app sessions.")
-    runs.sort(key=lambda run: run[0][0]["start"])
-    built = []
-    for run_entries, run_holes, name, session in runs:
-        run_dir = os.path.join(out_dir, name)
-        if session:
-            built.append(build_run(ffmpeg, ffprobe, run_entries, run_holes, run_dir, args,
-                                   source="app", app=session))
-        else:
-            built.append(build_run(ffmpeg, ffprobe, run_entries, run_holes, run_dir, args))
-    index_path = build_index([info for _page, info in built], out_dir)
+    index_path, built = consolidate(args, ffmpeg, ffprobe, out_dir)
 
     print()
     for html_path, _info in built:
@@ -1390,8 +1478,11 @@ def main():
     if args.serve:
         import functools
 
+        SERVE_STATE.update(args=args, ffmpeg=ffmpeg, ffprobe=ffprobe, out_dir=out_dir)
+
         class Serving(RangeHandler):
             allow_delete = True                    # only the served page may delete runs
+            allow_rebuild = True                   # …and reconsolidate recent days
 
         handler = functools.partial(Serving, directory=out_dir)
         print(f"\n   serving {out_dir} at http://127.0.0.1:{args.serve}/ (Ctrl+C to stop)")

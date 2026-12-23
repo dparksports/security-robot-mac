@@ -56,3 +56,6 @@ xcuserdata/
 
 # ZCode CLI workspace state
 .zcode/
+
+# Generated build stamp
+version.txt

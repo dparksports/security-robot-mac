@@ -4,8 +4,18 @@
 #   denied:  an audit photo is taken, a push goes out, recording CONTINUES
 cd "$(dirname "${BASH_SOURCE[0]}")"
 
+# One line per disarm attempt into ~/.securityrobot/audit.log — success or
+# denied, with the method. The recorder's events.jsonl holds the recorder
+# side; this holds the human side.
+audit() {
+  mkdir -p "$HOME/.securityrobot"
+  printf '{"ts":"%s","cmd":"disarm","user":"%s","result":"%s"}\n' \
+    "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$(id -un)" "$1" >> "$HOME/.securityrobot/audit.log"
+}
+
 ./security_auth
 AUTH=$?
+audit "auth:$([ "$AUTH" -eq 0 ] && echo ok || echo denied)"
 
 # The audit photo, either way: touch the request flag — the recorder saves its
 # next frame as a dated JPEG in recordings/<day>/ (no-op when not armed).
@@ -27,16 +37,20 @@ if [ "$AUTH" -eq 0 ]; then
     launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true    # TERM → clean finalize
     echo "🔒 Disarmed (Touch ID). Recording stopped; the current file is finalized."
     notify "🔴 Disarmed by Touch ID at $(date +%H:%M:%S)."
+    audit "disarmed method=bootout"
   elif [ -n "$PID" ]; then
     kill -TERM "$PID" 2>/dev/null || true
     echo "🔒 Disarmed (Touch ID). Recording stopped; the current file is finalized."
     notify "🔴 Disarmed by Touch ID at $(date +%H:%M:%S)."
+    audit "disarmed method=signal pid=$PID"
   else
     echo "Not armed — nothing to stop."
+    audit "not_armed"
   fi
   exit 0
 fi
 
 echo "❌ Disarm denied — Touch ID failed or was cancelled. Recording continues."
 notify "⚠️ Disarm attempt DENIED at $(date +%H:%M:%S) — photo captured."
+audit "denied photo-captured"
 exit 1

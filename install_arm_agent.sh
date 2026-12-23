@@ -22,6 +22,16 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 ROOT="$(pwd)"
 LABEL="com.securityrobot.armed"
 ACTION="install"
+
+# One line per install/arm/disarm/uninstall into ~/.securityrobot/audit.log.
+# This script's disarm path stops recording with NO Touch ID photo, so this
+# line is the only human-side record that it happened (2026-12-22 17:14).
+audit() {
+  mkdir -p "$HOME/.securityrobot"
+  printf '{"ts":"%s","cmd":"install_arm_agent %s","user":"%s","result":"%s"}\n' \
+    "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$ACTION" "$(id -un)" "$1" >> "$HOME/.securityrobot/audit.log"
+}
+
 case "${1:-}" in
   "")        ;;
   --print)   ACTION="print" ;;
@@ -84,6 +94,7 @@ case "$ACTION" in
     unload
     rm -f "$PLIST"
     echo "🗑  removed $LABEL — no auto-arm; recording is started by hand: ./run_timelapse.sh"
+    audit "uninstalled"
     ;;
   disarm)
     unload
@@ -91,12 +102,14 @@ case "$ACTION" in
     pkill -TERM -x timelapse 2>/dev/null || true
     echo "🔒 Disarmed — recording stopped (file finalized)."
     echo "   Re-arm with: $0 arm   · the agent stays installed for the next login."
+    audit "disarmed method=unload (no Touch ID photo on this path)"
     ;;
   arm)
     [ -f "$PLIST" ] || { echo "❌ not installed — run: $0"; exit 1; }
     load
     launchctl kickstart -k "gui/$GUI/$LABEL" 2>/dev/null || true
     echo "🟢 Armed — recording restarted."
+    audit "armed method=kickstart (SIGKILLs the running recorder — new segment starts)"
     ;;
   install)
     [ -x "$ROOT/.venv/bin/python" ] || { echo "❌ .venv not found — run ./detect.sh once first."; exit 1; }
@@ -111,10 +124,13 @@ case "$ACTION" in
     if grep -q "Camera access denied" "$LOG" 2>/dev/null; then
       echo "⚠️  the camera was DENIED from the agent — see armed_session.log."
       echo "    Fallback: the GUI app (a real .app) holds its own camera grant: open SecurityRobotMac/build/SecurityRobotMac.app"
+      audit "installed camera-denied"
     elif grep -q "Time-lapse started" "$LOG" 2>/dev/null; then
       echo "🎥 verified: frames are flowing. Disarm with Touch ID: ./disarm   · re-arm: $0 arm"
       echo "    Log: armed_session.log · recordings land in recordings/<day>/"
+      audit "installed verified"
     else
+      audit "installed unverified (still starting)"
       echo "ℹ️  still starting — check armed_session.log in a moment for 'Time-lapse started'."
     fi
     echo "    Remove it with: $0 uninstall"

@@ -9,9 +9,19 @@ LABEL="com.securityrobot.armed"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 LOG="$PWD/armed_session.log"
 
+# One line per arm attempt into ~/.securityrobot/audit.log — the trail that
+# survives shell-history wipes (2026-12-22 lesson: `history 1` erased the
+# only record of who ran what).
+audit() {
+  mkdir -p "$HOME/.securityrobot"
+  printf '{"ts":"%s","cmd":"arm","user":"%s","result":"%s"}\n' \
+    "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$(id -un)" "$1" >> "$HOME/.securityrobot/audit.log"
+}
+
 # Idempotent: arming twice must not discard the segment in progress.
 if pgrep -x timelapse >/dev/null 2>&1; then
   echo "🟢 Already armed — recording is running (pid $(pgrep -x timelapse | head -1)). Nothing changed."
+  audit "already_armed pid=$(pgrep -x timelapse | head -1)"
   exit 0
 fi
 
@@ -27,6 +37,7 @@ elif [ -f "$PLIST" ]; then
 else
   echo "The armed agent is not installed (install it: ./install_arm_agent.sh)."
   echo "Arm by hand: open Arm.command, or run ./run_timelapse.sh in a Terminal window."
+  audit "failed agent-not-installed"
   exit 1
 fi
 
@@ -38,12 +49,15 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
 done
 if ! pgrep -x timelapse >/dev/null 2>&1; then
   echo "❌ Arm failed — no recorder process started. Check $LOG"
+  audit "failed recorder-not-started"
   exit 1
 fi
 if grep -q "Camera access denied" "$LOG" 2>/dev/null \
    && [ "$(stat -f %m "$LOG" 2>/dev/null || echo 0)" -ge "$BEFORE" ]; then
   echo "❌ The recorder started, but the camera was denied — recording cannot happen. See $LOG"
   echo "   The GUI app (a real .app) holds its own camera grant: open SecurityRobotMac/build/SecurityRobotMac.app"
+  audit "failed camera-denied"
   exit 1
 fi
 echo "🟢 Armed — recording (pid $(pgrep -x timelapse | head -1)); files land in recordings/<day>/."
+audit "armed pid=$(pgrep -x timelapse | head -1)"

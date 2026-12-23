@@ -7,6 +7,14 @@ import Foundation
 // Atomic flag for signal-safe shutdown
 private var shouldStop: Int32 = 0
 
+// Who asked for the stop: captured in the signal handler (async-signal-safe
+// stores only), resolved to a process path later on the video queue. A pid of
+// 0 means the kernel/tty delivered the signal (terminal close), 1 means
+// launchd (bootout / kickstart) — both are answers, not absences.
+private var stopSignal: Int32 = 0
+private var stopSenderPid: pid_t = 0
+private var stopSenderUid: uid_t = 0
+
 // Audit-snapshot requests are a flag file (disarm touches snapshot_request in
 // the working directory): checked every frame — a stat() per second is nothing,
 // and it works no matter who asks or where the process was launched from.
@@ -63,7 +71,7 @@ class TimeLapseRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
     /// Segments land in recordings/<day>/ under the working directory: one folder
     /// per day, created on demand — cleanup is a folder, and the day folders
     /// mirror the viewer's per-run cards.
-    private static func segmentDirectory(root: String, date: Date = Date()) -> String {
+    fileprivate static func segmentDirectory(root: String, date: Date = Date()) -> String {
         let day = DateFormatter()
         day.dateFormat = "yyyy-MM-dd"
         let dir = "\(root)/recordings/\(day.string(from: date))"
@@ -76,8 +84,12 @@ class TimeLapseRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
         outputURL = Self.makeSegmentURL(dir: Self.segmentDirectory(root: recordingDir))
     }
 
-    /// The disarm audit photo: the live frame, watermark included, next to the footage.
-    private func saveSnapshot(from pixelBuffer: CVPixelBuffer) {
+    /// The audit photo: the live frame, watermark included, next to the
+    /// footage. `prefix` names the reason — "disarm" (Touch ID request) or
+    /// "stop_sigterm"/"stop_sigint"/"stop_sighup"/"stop_lowdisk" for the
+    /// other shutdown paths, so every stop leaves the same evidence a disarm
+    /// always has: who was in the room when recording ended.
+    private func saveSnapshot(from pixelBuffer: CVPixelBuffer, prefix: String = "disarm") {
         let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
         let context = CIContext()
         guard let cgImage = context.createCGImage(ciImage, from: ciImage.extent),
@@ -87,14 +99,32 @@ class TimeLapseRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
             return
         }
         let fmt = DateFormatter("HH-mm-ss")
-        let path = "\(Self.segmentDirectory(root: recordingDir))/disarm_\(fmt.string(from: Date())).jpg"
+        let path = "\(Self.segmentDirectory(root: recordingDir))/\(prefix)_\(fmt.string(from: Date())).jpg"
         do {
             try data.write(to: URL(fileURLWithPath: path))
-            print("📷 Disarm snapshot → \(path)")
-            SleepSupport.push("📷 Disarm snapshot saved")
+            print("📷 \(prefix == "disarm" ? "Disarm snapshot" : "Stop snapshot (\(prefix))") → \(path)")
+            SessionJournal.log("snapshot", dayDir: Self.segmentDirectory(root: recordingDir),
+                               fields: [("kind", prefix), ("file", path)])
+            if prefix == "disarm" {
+                SleepSupport.push("📷 Disarm snapshot saved")
+            }
         } catch {
             print("Snapshot failed: \(error.localizedDescription)")
         }
+    }
+
+    /// Wall-clock stamp for lifecycle log lines — the progress counter's
+    /// elapsed time drifts against the wall (throttled capture runs slightly
+    /// slower than 1 frame/s), and when a timeline is being reconstructed,
+    /// every line should carry the same clock as the watermark.
+    private func ts() -> String {
+        DateFormatter("HH:mm:ss").string(from: Date())
+    }
+
+    /// The day folder, creating it on demand — journal writes share the
+    /// segment directory.
+    private var journalDayDir: String {
+        Self.segmentDirectory(root: recordingDir)
     }
 
     // Timestamp watermark (formatter shared; attributes rebuilt per frame resolution)
@@ -113,13 +143,19 @@ class TimeLapseRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
 
         // Camera
         guard let camera = AVCaptureDevice.default(for: .video) else {
-            print("No camera found."); exit(1)
+            print("No camera found.")
+            SessionJournal.log("start_failed", dayDir: journalDayDir,
+                               fields: [("why", "no_camera"), ("version", buildVersion())])
+            exit(1)
         }
         do {
             let camInput = try AVCaptureDeviceInput(device: camera)
             if captureSession.canAddInput(camInput) { captureSession.addInput(camInput) }
         } catch {
-            print("Camera input error: \(error)"); exit(1)
+            print("Camera input error: \(error)")
+            SessionJournal.log("start_failed", dayDir: journalDayDir,
+                               fields: [("why", "camera_input_error"), ("version", buildVersion())])
+            exit(1)
         }
 
         let videoOutput = AVCaptureVideoDataOutput()
@@ -199,11 +235,67 @@ class TimeLapseRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
         captureSession.startRunning()
         isRecording = true
         startStallWatchdog()
-        print("Time-lapse started (1 frame/\(captureInterval)s + audio) → \(outputURL.path)")
+        print("[\(ts())] Time-lapse started (1 frame/\(captureInterval)s + audio) → \(outputURL.path)")
         print("Segments rotate every \(Int(rotationSeconds))s: a hard kill can only lose the current segment.")
         print("Press Ctrl+C to stop and save.")
         print("Watchdog: auto-restart if no video frames for \(Int(stallTimeout))s (e.g. after sleep/wake).")
+
+        // Session header — the first line a support investigation reads:
+        // which build, which process tree, which options, which day folder.
+        var parentName = "unknown"
+        var buf = [CChar](repeating: 0, count: 4096)
+        if proc_pidpath(getppid(), &buf, UInt32(buf.count)) > 0 {
+            parentName = String(cString: buf)
+        }
+        let args = CommandLine.arguments.joined(separator: " ")
+        SessionJournal.log("session_start", dayDir: journalDayDir, fields: [
+            ("version", buildVersion()),
+            ("pid", String(getpid())),
+            ("parent", parentName),
+            ("args", args),
+            ("day_dir", journalDayDir),
+            ("first_segment", outputURL.path),
+        ], nums: [("interval_s", Int64(captureInterval)), ("rotation_s", Int64(rotationSeconds))])
         SleepSupport.push("🟢 Armed — recording started (\(Int(rotationSeconds / 60)) min files).")
+    }
+
+    /// Resolve the captured signal sender to a human-readable description on
+    /// the video queue (proc_pidpath is not async-signal-safe — fine here,
+    /// where the heavy shutdown work already runs).
+    private func senderDescription() -> String {
+        guard stopSenderPid > 0 else {
+            return "kernel/tty (pid 0 — terminal close or process group signal)"
+        }
+        var buf = [CChar](repeating: 0, count: 4096)
+        let n = proc_pidpath(stopSenderPid, &buf, UInt32(buf.count))
+        let path = n > 0 ? String(cString: buf) : "exited sender"
+        return "pid \(stopSenderPid) uid \(stopSenderUid) (\(path))"
+    }
+
+    private func signalName() -> String {
+        switch stopSignal {
+        case Int32(SIGTERM): return "SIGTERM"
+        case Int32(SIGINT): return "SIGINT"
+        case Int32(SIGHUP): return "SIGHUP"
+        default: return stopSignal == 0 ? "unknown" : "signal \(stopSignal)"
+        }
+    }
+
+    /// Journal + report a stop. Every shutdown path funnels through here so
+    /// the reason — and, for signals, the sender — lands in events.jsonl even
+    /// when stdout is already gone.
+    private func journalStop(reason: String, detail: [(String, String)] = [],
+                             extraNums: [(String, Int64)] = []) {
+        var fields: [(String, String)] = [("reason", reason)]
+        if reason == "signal" {
+            fields.append(("signal", signalName()))
+            fields.append(("sender", senderDescription()))
+        }
+        fields.append(contentsOf: detail)
+        SessionJournal.log("stop", dayDir: journalDayDir, fields: fields, nums: [
+            ("frames", frameCount),
+            ("uptime_s", Int64(Date().timeIntervalSince(PROCESS_START))),
+        ] + extraNums)
     }
 
     func stop() {
@@ -259,9 +351,11 @@ class TimeLapseRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
         if FileManager.default.fileExists(atPath: outputURL.path) {
             let size = (try? FileManager.default.attributesOfItem(atPath: outputURL.path)[.size] as? Int64) ?? 0
             let mb = Double(size) / 1_000_000
-            print("Saved \(segmentFrames) frames → \(outputURL.path) (\(String(format: "%.1f", mb)) MB)")
+            print("[\(ts())] Saved \(segmentFrames) frames → \(outputURL.path) (\(String(format: "%.1f", mb)) MB)")
         } else {
-            print("Warning: output file not found.")
+            print("[\(ts())] Warning: output file not found.")
+            SessionJournal.log("finalize_missing", dayDir: journalDayDir,
+                               fields: [("file", outputURL.path)])
         }
         return true
     }
@@ -271,6 +365,9 @@ class TimeLapseRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
     /// with frame handling or stop().
     private func rotateSegment() {
         finalizeWriter()
+        SessionJournal.log("rotate", dayDir: journalDayDir, fields: [
+            ("file", outputURL.path),
+        ], nums: [("frames", segmentFrames)])
         writerLock.lock()
         writerStarted = false
         assetWriter = nil
@@ -323,7 +420,8 @@ class TimeLapseRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
         // Signal-requested shutdown is checked here too so Ctrl+C still works
         // when the camera has stalled and captureOutput never fires.
         if OSAtomicAdd32(0, &shouldStop) != 0 {
-            print("\nStopping…")
+            print("\n[\(ts())] Stopping… (\(signalName()) from \(senderDescription()))")
+            journalStop(reason: "signal", detail: [("via", "watchdog")])
             SleepSupport.push("🔴 Disarmed — recording stopped.")
             stop()
             exit(0)
@@ -333,8 +431,9 @@ class TimeLapseRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
 
         let gap = Date().timeIntervalSince(lastVideoFrameTime)
         if gap > stallTimeout {
-            print("\nNo video frames for \(Int(gap))s — capture pipeline stalled (sleep/wake?).")
+            print("\n[\(ts())] No video frames for \(Int(gap))s — capture pipeline stalled (sleep/wake?).")
             print("Finalizing current file; launcher will start a fresh recording.")
+            journalStop(reason: "stall", extraNums: [("gap_s", Int64(gap))])
             SleepSupport.push("⏸ Recording paused (capture stalled) — the launcher restarts it.")
             stop()
             exit(0)
@@ -361,9 +460,19 @@ class TimeLapseRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
     }
 
     private func handleVideo(_ sampleBuffer: CMSampleBuffer) {
-        // Check for signal-requested shutdown (async-signal-safe check)
+        // Check for signal-requested shutdown (async-signal-safe check).
+        // The sender was captured by the handler; resolve it here, snapshot
+        // the live frame, and journal everything — the three records that
+        // answer "who stopped the recording and when" with no forensics.
         if OSAtomicAdd32(0, &shouldStop) != 0 {
-            print("\nStopping…")
+            let sig = signalName()
+            let from = senderDescription()
+            print("\n[\(ts())] Stopping… (\(sig) from \(from))")
+            if let pb = CMSampleBufferGetImageBuffer(sampleBuffer) {
+                drawTimestamp(on: pb)
+                saveSnapshot(from: pb, prefix: "stop_\(sig.lowercased())")
+            }
+            journalStop(reason: "signal")
             self.stop()
             exit(0)
         }
@@ -375,6 +484,12 @@ class TimeLapseRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
         lastCaptureTime = now
 
         if !diskSpaceOK() {
+            print("[\(ts())] Disk guard tripped — stopping.")
+            if let pb = CMSampleBufferGetImageBuffer(sampleBuffer) {
+                drawTimestamp(on: pb)
+                saveSnapshot(from: pb, prefix: "stop_lowdisk")
+            }
+            journalStop(reason: "low_disk")
             self.stop()
             exit(0)
         }
@@ -429,20 +544,27 @@ class TimeLapseRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
                 let elapsed = Double(frameCount) * captureInterval
                 let mins = Int(elapsed) / 60
                 let secs = Int(elapsed) % 60
-                print("  \(frameCount) frames (\(mins)m \(secs)s elapsed)")
+                // Wall clock included: the frame-count elapsed drifts against
+                // the wall (throttle overhead), and timelines get rebuilt
+                // against timestamps, not counters.
+                print("  \(frameCount) frames (\(mins)m \(secs)s elapsed, wall \(ts()))")
             }
             // Rotate on schedule: finalize this segment (moov written) and
             // let the next frame open a fresh file.
             if let segStart = segmentStartWall,
                Date().timeIntervalSince(segStart) >= rotationSeconds {
-                print("Rotating segment (>= \(Int(rotationSeconds))s).")
+                print("[\(ts())] Rotating segment (>= \(Int(rotationSeconds))s).")
                 rotateSegment()
             }
         } else {
-            print("Failed to append video frame \(frameCount)")
+            print("[\(ts())] Failed to append video frame \(frameCount)")
+            var errText = "unknown"
             if let err = assetWriter?.error {
                 print("Writer error: \(err)")
+                errText = String(describing: err)
             }
+            SessionJournal.log("writer_error", dayDir: journalDayDir,
+                               fields: [("error", errText)], nums: [("frame", frameCount)])
         }
     }
 
@@ -612,6 +734,77 @@ extension DateFormatter {
     }
 }
 
+// MARK: - Durable event journal
+
+/// Append-only event journal next to the day's footage:
+/// recordings/<day>/events.jsonl — one JSON object per line, fsynced on
+/// write. Deliberately independent of stdout: stdout dies with the terminal
+/// (SIGHUP/SIGPIPE) and with tee, which is exactly when the stop reason
+/// matters most. The GUI app writes events.jsonl too — same file name, same
+/// reader (session_player.py), one event format for both recorders.
+enum SessionJournal {
+    private static let isoFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSSZZZ"
+        return f
+    }()
+
+    private static func esc(_ s: String) -> String {
+        var out = ""
+        for ch in s.unicodeScalars {
+            switch ch {
+            case "\"": out += "\\\""
+            case "\\": out += "\\\\"
+            case "\n": out += "\\n"
+            case "\r": out += "\\r"
+            case "\t": out += "\\t"
+            default:
+                if ch.value < 0x20 { out += String(format: "\\u%04x", ch.value) }
+                else { out.unicodeScalars.append(ch) }
+            }
+        }
+        return out
+    }
+
+    /// Append one event. `fields` are string key/values (JSON-escaped),
+    /// `nums` pass through unquoted. Opens/closes per call — events are rare
+    /// (start / rotate / guard trips / stop), and closing after fsync makes
+    /// every line crash-safe.
+    static func log(_ event: String, dayDir: String,
+                    fields: [(String, String)] = [],
+                    nums: [(String, Int64)] = []) {
+        guard !dayDir.isEmpty else { return }
+        var parts = ["\"ts\":\"\(esc(isoFormatter.string(from: Date())))\"",
+                     "\"event\":\"\(esc(event))\""]
+        for (k, v) in fields { parts.append("\"\(esc(k))\":\"\(esc(v))\"") }
+        for (k, v) in nums { parts.append("\"\(esc(k))\":\(v)") }
+        let data = Data(("{" + parts.joined(separator: ",") + "}\n").utf8)
+        let path = "\(dayDir)/events.jsonl"
+        if let fh = FileHandle(forWritingAtPath: path) {
+            defer { try? fh.close() }
+            _ = try? fh.seekToEnd()
+            try? fh.write(contentsOf: data)
+            fh.synchronizeFile()
+        } else {
+            try? data.write(to: URL(fileURLWithPath: path), options: .atomic)
+        }
+    }
+}
+
+/// Build identity: run_timelapse.sh writes version.txt (git revision + build
+/// time) next to the binary at every compile, so any recording can be traced
+/// to the exact code that made it — read at runtime, kept out of the compile
+/// so the single-file swiftc build (and the GUI app's build of this file)
+/// stays untouched.
+func buildVersion() -> String {
+    let path = FileManager.default.currentDirectoryPath + "/version.txt"
+    if let s = try? String(contentsOfFile: path, encoding: .utf8) {
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    return "unknown (no version.txt)"
+}
+let PROCESS_START = Date()
+
 // MARK: - Main
 
 // Line-buffer stdout: when the launcher pipes output through `tee`, full
@@ -657,8 +850,12 @@ wsCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queu
     SleepSupport.handleDidWake()
 }
 
-// Signal handlers: only set an atomic flag — no complex work here.
-// The actual shutdown happens on the video queue in handleVideo().
+// Signal handlers: set the atomic flag and capture the sender — no complex
+// work here (async-signal-safety). The actual shutdown, sender resolution,
+// audit snapshot and journal write happen on the video queue in handleVideo().
+// SA_SIGINFO gives us si_pid/si_uid: pid 0 = kernel/tty (terminal close),
+// pid 1 = launchd (bootout/kickstart), anything else is the sending command —
+// the difference between "disarmed" and "disarmed by whom" is exactly this.
 // SIGHUP: closing the terminal window/tab (or its shell exiting) sends it to
 // the whole process group — the default disposition kills the process
 // instantly and the MOV is left unfinalized (no moov atom), so route it
@@ -666,19 +863,29 @@ wsCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queu
 // SIGPIPE: once the terminal is gone, stdout (the pipe to tee) is dead;
 // ignoring it lets prints fail harmlessly instead of killing the process
 // mid-finalize.
-signal(SIGINT) { _ in
+let stopSignalHandler: @convention(c) (Int32, UnsafeMutablePointer<siginfo_t>?, UnsafeMutableRawPointer?) -> Void = { sig, info, _ in
     OSAtomicIncrement32(&shouldStop)
+    stopSignal = sig
+    if let info = info {
+        stopSenderPid = info.pointee.si_pid
+        stopSenderUid = info.pointee.si_uid
+    }
 }
-signal(SIGTERM) { _ in
-    OSAtomicIncrement32(&shouldStop)
-}
-signal(SIGHUP) { _ in
-    OSAtomicIncrement32(&shouldStop)
-}
+var stopSigact = sigaction()
+stopSigact.__sigaction_u.__sa_sigaction = stopSignalHandler
+stopSigact.sa_flags = SA_SIGINFO
+sigaction(SIGINT, &stopSigact, nil)
+sigaction(SIGTERM, &stopSigact, nil)
+sigaction(SIGHUP, &stopSigact, nil)
 signal(SIGPIPE, SIG_IGN)
 
 AVCaptureDevice.requestAccess(for: .video) { videoGranted in
-    guard videoGranted else { print("Camera access denied."); exit(1) }
+    guard videoGranted else {
+        print("Camera access denied.")
+        SessionJournal.log("start_failed", dayDir: TimeLapseRecorder.segmentDirectory(root: FileManager.default.currentDirectoryPath),
+                           fields: [("why", "camera_denied"), ("version", buildVersion())])
+        exit(1)
+    }
     AVCaptureDevice.requestAccess(for: .audio) { audioGranted in
         guard audioGranted else { print("Mic access denied."); exit(1) }
         recorder.start()
