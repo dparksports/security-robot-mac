@@ -81,16 +81,23 @@ if ./SecurityRobotMac/build_app.sh; then
     cp "SecurityRobotMac/build/Install Security Robot.command" "${STAGE}/"
     # The Terminal toolkit rides in the same zip: ./arm · ./disarm · ./status
     # and the review suite — the GUI door and the CLI door from one download.
-    CLI_FILES=(arm disarm status Arm.command Disarm.command
-        install_arm_agent.sh install_ffmpeg.sh install_view_server.sh install_daily_view.sh
-        run_timelapse.sh run_security.sh timelapse.swift timelapse_security.swift
-        security_auth.swift Info.plist Info-menu.plist menu_bar.swift
-        view_today.command detect.sh ci.sh
-        session_player.py detect_intrusion.py detect_gaps.py detect_roi.py scene_scan.py
-        gen_player.py summarize_coverage.py update_calendar.py)
+    CLI_FILES=(
+        cli/arm cli/disarm cli/status
+        cli/install_arm_agent.sh cli/install_ffmpeg.sh
+        cli/run_timelapse.sh cli/run_security.sh
+        cli/src/timelapse.swift cli/src/timelapse_security.swift
+        cli/src/security_auth.swift cli/src/menu_bar.swift
+        cli/Info.plist cli/Info-menu.plist
+        launchers/Arm.command launchers/Disarm.command launchers/view_today.command
+        analysis/detect.sh analysis/install_view_server.sh analysis/install_daily_view.sh
+        analysis/session_player.py analysis/detect_intrusion.py analysis/detect_gaps.py
+        analysis/detect_roi.py analysis/scene_scan.py analysis/gen_player.py
+        analysis/summarize_coverage.py analysis/update_calendar.py
+        ci.sh
+    )
     for f in "${CLI_FILES[@]}"; do cp "$f" "${STAGE}/cli/" 2>/dev/null || echo "WARN: cli file missing: $f"; done
     cp -R templates "${STAGE}/cli/templates" 2>/dev/null || true
-    cp "Install CLI.command" "${STAGE}/" 2>/dev/null || echo "WARN: Install CLI.command missing"
+    cp "launchers/Install CLI.command" "${STAGE}/" 2>/dev/null || echo "WARN: Install CLI.command missing"
     # Scripts must carry their exec bit into the zip — a 644 .command gives
     # downloaders "permission denied" (the v2026.12.26.2 packaging bug).
     chmod +x "${STAGE}/cli/"* "${STAGE}/Install CLI.command" 2>/dev/null

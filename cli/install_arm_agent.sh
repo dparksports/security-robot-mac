@@ -18,8 +18,10 @@
 # flow and tells you if the Mac refuses (then the GUI app — a real .app —
 # is the always-armed fallback).
 set -euo pipefail
-cd "$(dirname "${BASH_SOURCE[0]}")"
-ROOT="$(pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$SCRIPT_DIR"
+[ "$(basename "$SCRIPT_DIR")" = "cli" ] && [ -d "$SCRIPT_DIR/../cli/src" ] && ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+cd "$ROOT"
 LABEL="com.securityrobot.armed"
 ACTION="install"
 
@@ -57,7 +59,7 @@ write_plist() {
     <string>$LABEL</string>
     <key>ProgramArguments</key>
     <array>
-        <string>$ROOT/run_timelapse.sh</string>
+        <string>$SCRIPT_DIR/run_timelapse.sh</string>
     </array>
     <key>WorkingDirectory</key>
     <string>$ROOT</string>
@@ -103,9 +105,11 @@ case "$ACTION" in
   menubar)
     # The 🟢/🔴 menu-bar toggle: a remote control that shells out to ./arm and
     # ./disarm, so Touch ID, audit photos and journaling keep one implementation.
-    swiftc -emit-object menu_bar.swift -o "${ROOT}/.menubar.o"
+    MENU_SRC="$SCRIPT_DIR/src/menu_bar.swift"
+    [ -f "$MENU_SRC" ] || MENU_SRC="$SCRIPT_DIR/menu_bar.swift"
+    swiftc -emit-object "$MENU_SRC" -o "${ROOT}/.menubar.o"
     clang "${ROOT}/.menubar.o" -o "${ROOT}/SecurityRobotMenuBar" \
-      -Wl,-sectcreate,__TEXT,__info_plist,"${ROOT}/Info-menu.plist"
+      -Wl,-sectcreate,__TEXT,__info_plist,"${SCRIPT_DIR}/Info-menu.plist"
     rm -f "${ROOT}/.menubar.o"
     mkdir -p "$HOME/Applications"
     cp -f "${ROOT}/SecurityRobotMenuBar" "$HOME/Applications/SecurityRobotMenuBar"
@@ -137,8 +141,10 @@ EOF
     echo "🔒 Disarmed — recording stopped (file finalized)."
     echo "   Re-arm with: $0 arm   · the agent stays installed for the next login."
     audit "disarmed method=unload (no Touch ID photo on this path)"
+    PLAYER_PY="$ROOT/analysis/session_player.py"
+    [ -f "$PLAYER_PY" ] || PLAYER_PY="$ROOT/session_player.py"
     if [ -x "$ROOT/.venv/bin/python" ] && ! pgrep -f "session_player.py" >/dev/null 2>&1; then
-      nohup "$ROOT/.venv/bin/python" "$ROOT/session_player.py" --days 2 >/dev/null 2>&1 &
+      nohup "$ROOT/.venv/bin/python" "$PLAYER_PY" --days 2 >/dev/null 2>&1 &
     fi
     ;;
   arm)

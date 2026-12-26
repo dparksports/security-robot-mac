@@ -3,9 +3,15 @@
 # Security Timelapse - Audio-triggered recording with periodic snapshots
 # Optimized for long battery life on MacBook Air
 
-SWIFT_SCRIPT="timelapse_security.swift"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$SCRIPT_DIR"
+[ "$(basename "$SCRIPT_DIR")" = "cli" ] && [ -d "$SCRIPT_DIR/../cli/src" ] && ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+cd "$ROOT" || exit 1
+
+SWIFT_SCRIPT="$SCRIPT_DIR/src/timelapse_security.swift"
+[ -f "$SWIFT_SCRIPT" ] || SWIFT_SCRIPT="$SCRIPT_DIR/timelapse_security.swift"
 BINARY="timelapse_security"
-INFO_PLIST="Info.plist"
+INFO_PLIST="$SCRIPT_DIR/Info.plist"
 
 # Compile with embedded Info.plist for proper camera/mic permission prompts
 echo "--- Compiling $SWIFT_SCRIPT ---"

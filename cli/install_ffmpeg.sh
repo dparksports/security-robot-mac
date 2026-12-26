@@ -12,7 +12,9 @@ echo "======================================================="
 echo ""
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BIN_DIR="$SCRIPT_DIR"
+ROOT="$SCRIPT_DIR"
+[ "$(basename "$SCRIPT_DIR")" = "cli" ] && [ -d "$SCRIPT_DIR/../cli/src" ] && ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+BIN_DIR="$ROOT"
 ZIP_FILE="$SCRIPT_DIR/ffmpeg-mac.zip"
 
 if [ ! -f "$ZIP_FILE" ]; then

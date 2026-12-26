@@ -99,9 +99,9 @@ Open the **Recordings** tab in `SecurityRobotMac`:
 - **Clickable Event Pins** — Tap any **Person**, **Motion**, or **Sound** pin to jump right to the action.
 - **Tamper Badges** — Every clip is verified against Apple's Secure Enclave so you know nothing was deleted or altered.
 
-### Option B: Full-Screen Fast Web Viewer (`view_today.command`)
+### Option B: Full-Screen Fast Web Viewer (`launchers/view_today.command`)
 For reviewing multiple days or scrubbing at lightning speed in your browser:
-- Double-click **`view_today.command`** in this folder to open the **Night Playback Viewer**.
+- Double-click **`launchers/view_today.command`** to open the **Night Playback Viewer**.
 - **Activity Only (`A`)** — Plays *only* the moments with motion, people, or sound and skips everything else.
 - **Skip Gaps (`G`)** — Jumps automatically over empty or asleep periods.
 - **Fast Keyboard Shortcuts**:
@@ -187,10 +187,10 @@ The CLI `timelapse_security` mode keeps the camera **completely off** (~0.3 W) a
 
 ```bash
 # Compile and run with defaults (-30 dB threshold, 60s clip)
-./run_security.sh
+./cli/run_security.sh
 
 # More sensitive threshold and 2-minute clips
-./run_security.sh --threshold -40 --duration 120
+./cli/run_security.sh --threshold -40 --duration 120
 ```
 
 | Flag | Default | Description |
@@ -218,23 +218,23 @@ open SecurityRobotMac/build/SecurityRobotMac.app
 ### Interactive CLI Menu
 Not sure which script does what? Run the interactive menu:
 ```bash
-python3 menu.py          # interactive prompts
-python3 menu.py --list   # list all tools and options
+python3 analysis/menu.py          # interactive prompts
+python3 analysis/menu.py --list   # list all tools and options
 ```
 
 ### Continuous CLI Timelapse & Touch ID Arming
 ```bash
 # Compile CLI recorder
-swiftc timelapse.swift -o timelapse \
-  -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker Info.plist
+swiftc -emit-object cli/src/timelapse.swift -o timelapse.o
+clang timelapse.o -o timelapse -Wl,-sectcreate,__TEXT,__info_plist,cli/Info.plist
 
 # Run continuously (saves hourly segments into recordings/<day>/)
-./run_timelapse.sh
+./cli/run_timelapse.sh
 
 # Always-on LaunchAgent with Touch ID disarm & audit photo
-./install_arm_agent.sh
-./disarm                 # Touch ID gated; saves room audit photo
-./arm                    # idempotent re-arm
+./cli/install_arm_agent.sh
+./cli/disarm                 # Touch ID gated; saves room audit photo
+./cli/arm                    # idempotent re-arm
 ```
 
 </details>
@@ -244,22 +244,22 @@ swiftc timelapse.swift -o timelapse \
 
 ```bash
 # Install local FFmpeg binaries (no Homebrew needed)
-./install_ffmpeg.sh
+./cli/install_ffmpeg.sh
 
 # Run intrusion + coverage/watermark detection on all recordings
-./detect.sh
-./detect.sh --play --serve    # also build & serve the web viewer
+./analysis/detect.sh
+./analysis/detect.sh --play --serve    # also build & serve the web viewer
 
 # Decode burned-in timestamps to verify frame integrity
-swiftc stamp_templates.swift -o stamp_templates
-.venv/bin/python detect_gaps.py --decode
+swiftc cli/src/stamp_templates.swift -o stamp_templates
+.venv/bin/python analysis/detect_gaps.py --decode
 
 # Optional background LaunchAgents for the web viewer & daily analysis
-./install_view_server.sh      # keeps local viewer server running
-./install_daily_view.sh       # runs ./detect.sh --play daily at 09:00
+./analysis/install_view_server.sh      # keeps local viewer server running
+./analysis/install_daily_view.sh       # runs ./analysis/detect.sh --play daily at 09:00
 ```
 
-Key scripts in this repo:
+Key scripts in `analysis/`:
 - `detect_intrusion.py` / `scene_scan.py` / `detect_roi.py` — motion, presence, lighting, sound, and ROI event detection
 - `detect_gaps.py` — coverage gap map + burned-in timestamp decoder (`--decode`)
 - `session_player.py` — stitches runs into `night_playback/` with `index.html` viewer

@@ -10,6 +10,8 @@ timelapse
 timelapse_security
 security_auth
 stamp_templates
+record
+SecurityRobotMenuBar
 templates/
 
 # macOS

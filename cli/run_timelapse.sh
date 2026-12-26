@@ -5,12 +5,16 @@
 # (code + runtime) into recordings/<day>/events.jsonl so "why did it stop"
 # never depends on stdout being alive.
 
-cd "$(dirname "${BASH_SOURCE[0]}")" || exit 1
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$SCRIPT_DIR"
+[ "$(basename "$SCRIPT_DIR")" = "cli" ] && [ -d "$SCRIPT_DIR/../cli/src" ] && ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+cd "$ROOT" || exit 1
 
 # Name of your swift script
-SWIFT_SCRIPT="timelapse.swift"
+SWIFT_SCRIPT="$SCRIPT_DIR/src/timelapse.swift"
+[ -f "$SWIFT_SCRIPT" ] || SWIFT_SCRIPT="$SCRIPT_DIR/timelapse.swift"
 BINARY="timelapse"
-INFO_PLIST="Info.plist"
+INFO_PLIST="$SCRIPT_DIR/Info.plist"
 
 # Any flags go to the recorder: ./run_timelapse.sh --rotation 1800  (a file
 # every 30 minutes; default is hourly). --help lists the recorder's options.

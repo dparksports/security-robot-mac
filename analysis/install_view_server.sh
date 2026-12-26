@@ -11,8 +11,10 @@
 # per-run players work whenever you open them, no Terminal involved. It starts
 # at login and is restarted if it ever exits.
 set -euo pipefail
-cd "$(dirname "${BASH_SOURCE[0]}")"
-ROOT="$(pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$SCRIPT_DIR"
+[ "$(basename "$SCRIPT_DIR")" = "analysis" ] && ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+cd "$ROOT"
 LABEL="com.securityrobot.viewserver"
 PORT="8766"
 ACTION="install"
@@ -51,7 +53,7 @@ write_plist() {
     <key>ProgramArguments</key>
     <array>
         <string>$PY</string>
-        <string>$ROOT/session_player.py</string>
+        <string>$SCRIPT_DIR/session_player.py</string>
         <string>--serve</string>
         <string>$PORT</string>
     </array>

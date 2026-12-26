@@ -5,12 +5,17 @@
 set -u
 cd "$(dirname "$0")"
 xattr -cr . 2>/dev/null    # strip the download quarantine so the scripts it runs aren't blocked
+# In the repo, this sits in launchers/; step up to repo root.
+[ "$(basename "$PWD")" = "launchers" ] && [ -d ../cli ] && cd ..
 # The zip keeps the Terminal toolkit in cli/ — when this installer sits at the
-# zip root next to the app, step into cli/ so every relative path works.
-if [ ! -e ./install_arm_agent.sh ] && [ -e ./cli/install_arm_agent.sh ]; then
+# zip root next to the app, step into cli/ if we're in a release zip (flat cli/),
+# or stay at repo root if cli/src/ exists.
+if [ ! -e ./install_arm_agent.sh ] && [ -e ./cli/install_arm_agent.sh ] && [ ! -d ./cli/src ]; then
     cd cli
     xattr -cr . 2>/dev/null
 fi
+CLI_DIR="."; [ -d ./cli/src ] && CLI_DIR="./cli"
+SRC_DIR="$CLI_DIR"; [ -d "$CLI_DIR/src" ] && SRC_DIR="$CLI_DIR/src"
 
 say() { echo; echo "── $1 ──────────────────────────────"; }
 
@@ -27,8 +32,8 @@ echo "ok: $(xcode-select -p)"
 say "checking ffmpeg (the review viewer needs it — ./arm records without it)"
 if command -v ffmpeg >/dev/null 2>&1 || [ -x ./ffmpeg ]; then
     echo "ok"
-elif [ -f ./ffmpeg-mac.zip ]; then
-    ./install_ffmpeg.sh || echo "⚠️  ffmpeg install failed — ./arm can still record."
+elif [ -f "$CLI_DIR/ffmpeg-mac.zip" ]; then
+    "$CLI_DIR/install_ffmpeg.sh" || echo "⚠️  ffmpeg install failed — ./arm can still record."
 else
     echo "not bundled in this download."
     if command -v brew >/dev/null 2>&1; then
@@ -53,12 +58,12 @@ fi
 say "compiling the recorders (first build takes ~30 s)"
 # Direct two-step build — never ./run_timelapse.sh --help here: the launcher's
 # restart loop doesn't exit after --help and would hang this installer.
-swiftc -emit-object timelapse.swift -o .itl.o \
-  && clang .itl.o -o timelapse -Wl,-sectcreate,__TEXT,__info_plist,Info.plist \
+swiftc -emit-object "$SRC_DIR/timelapse.swift" -o .itl.o \
+  && clang .itl.o -o timelapse -Wl,-sectcreate,__TEXT,__info_plist,"$CLI_DIR/Info.plist" \
   && rm -f .itl.o \
   && echo "ok: timelapse builds" \
   || echo "⚠️  timelapse build failed — see the message above."
-swiftc security_auth.swift -o security_auth 2>/dev/null && echo "ok: security_auth (Touch ID disarm)" \
+swiftc "$SRC_DIR/security_auth.swift" -o security_auth 2>/dev/null && echo "ok: security_auth (Touch ID disarm)" \
     || echo "⚠️  security_auth build failed — ./disarm needs it."
 
 say "always-on armed agent"
@@ -66,7 +71,7 @@ if launchctl print "gui/$(id -u)/com.securityrobot.armed" >/dev/null 2>&1; then
     echo "already installed and loaded."
 else
     read -p "install it now? Recording survives crashes, logouts and reboots; stopping is ./disarm [y/N] " a
-    [ "${a:-N}" = "y" ] || [ "${a:-N}" = "Y" ] && ./install_arm_agent.sh
+    [ "${a:-N}" = "y" ] || [ "${a:-N}" = "Y" ] && "$CLI_DIR/install_arm_agent.sh"
 fi
 
 say "menu-bar toggle (🟢/🔴 in the top menu bar)"
@@ -74,7 +79,7 @@ if launchctl print "gui/$(id -u)/com.securityrobot.menubar" >/dev/null 2>&1; the
     echo "already installed."
 else
     read -p "install it now? Arm/disarm from the menu bar, no Terminal needed [y/N] " m
-    [ "${m:-N}" = "y" ] || [ "${m:-N}" = "Y" ] && ./install_arm_agent.sh menubar
+    [ "${m:-N}" = "y" ] || [ "${m:-N}" = "Y" ] && "$CLI_DIR/install_arm_agent.sh" menubar
 fi
 
 say "ready"

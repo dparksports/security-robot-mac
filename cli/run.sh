@@ -1,9 +1,15 @@
 #!/bin/bash
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$SCRIPT_DIR"
+[ "$(basename "$SCRIPT_DIR")" = "cli" ] && [ -d "$SCRIPT_DIR/../cli/src" ] && ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+cd "$ROOT" || exit 1
+
 # Name of your swift script
-SWIFT_SCRIPT="record.swift"
+SWIFT_SCRIPT="$SCRIPT_DIR/src/record.swift"
+[ -f "$SWIFT_SCRIPT" ] || SWIFT_SCRIPT="$SCRIPT_DIR/record.swift"
 BINARY="record"
-INFO_PLIST="Info.plist"
+INFO_PLIST="$SCRIPT_DIR/Info.plist"
 
 # Compile with embedded Info.plist for proper camera/mic permission prompts
 echo "--- Compiling $SWIFT_SCRIPT ---"

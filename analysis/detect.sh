@@ -23,7 +23,10 @@
 # Files loose in this folder — from older sessions — are still found.
 
 set -uo pipefail
-cd "$(dirname "${BASH_SOURCE[0]}")"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$SCRIPT_DIR"
+[ "$(basename "$SCRIPT_DIR")" = "analysis" ] && ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+cd "$ROOT"
 
 GAPS_ONLY=0
 NO_GAPS=0
@@ -55,9 +58,13 @@ PY=".venv/bin/python"
 
 # ── 1. FFmpeg ─────────────────────────────────────────────────────────────
 if [ ! -x ./ffmpeg ] && ! command -v ffmpeg >/dev/null 2>&1; then
-  if [ -f ./ffmpeg-mac.zip ]; then
+  FFMPEG_ZIP="$ROOT/cli/ffmpeg-mac.zip"
+  [ -f "$FFMPEG_ZIP" ] || FFMPEG_ZIP="$SCRIPT_DIR/ffmpeg-mac.zip"
+  INSTALL_FFMPEG="$ROOT/cli/install_ffmpeg.sh"
+  [ -x "$INSTALL_FFMPEG" ] || INSTALL_FFMPEG="$SCRIPT_DIR/install_ffmpeg.sh"
+  if [ -f "$FFMPEG_ZIP" ] && [ -x "$INSTALL_FFMPEG" ]; then
     echo "--- FFmpeg not found — installing from the bundled zip ---"
-    ./install_ffmpeg.sh || exit 1
+    "$INSTALL_FFMPEG" || exit 1
   else
     echo "❌ ffmpeg not found and ffmpeg-mac.zip is missing."
     echo "   Install ffmpeg (e.g. 'brew install ffmpeg') and re-run."
@@ -135,16 +142,16 @@ INTR+=(${INTR_ARGS[@]+"${INTR_ARGS[@]}"})
 
 # ── 4. Run the tools ─────────────────────────────────────────────────────
 if [ "$GAPS_ONLY" -eq 1 ]; then
-  exec "$PY" detect_gaps.py "${GAPS[@]}"
+  exec "$PY" "$SCRIPT_DIR/detect_gaps.py" "${GAPS[@]}"
 fi
 
 if [ "$PLAY_ONLY" -eq 0 ]; then
-  "$PY" detect_intrusion.py "${INTR[@]}" || true
+  "$PY" "$SCRIPT_DIR/detect_intrusion.py" "${INTR[@]}" || true
 
   if [ "$NO_GAPS" -eq 0 ]; then
     echo ""
     echo "======================================================================="
-    "$PY" detect_gaps.py "${GAPS[@]}"
+    "$PY" "$SCRIPT_DIR/detect_gaps.py" "${GAPS[@]}"
   fi
 fi
 
@@ -176,7 +183,7 @@ if [ "$PLAY" -eq 1 ]; then
   if [ ${#PLAY_FILES[@]} -eq 0 ] && [ "$skip_app" -eq 0 ] && ! compgen -G "$APP_ROOT/session-*" >/dev/null; then
     echo "ℹ️  Nothing to play — no timelapse recordings here, and no armed app sessions yet."
   else
-    "$PY" session_player.py ${PLAY_FILES[@]+"${PLAY_FILES[@]}"} --app-sessions --events "$EVENTS" \
+    "$PY" "$SCRIPT_DIR/session_player.py" ${PLAY_FILES[@]+"${PLAY_FILES[@]}"} --app-sessions --events "$EVENTS" \
       ${PLAY_ARGS[@]+"${PLAY_ARGS[@]}"}
   fi
 fi

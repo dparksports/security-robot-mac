@@ -14,8 +14,10 @@
 # never touched. Install install_view_server.sh too, and the refreshed viewer
 # is simply openable all day.
 set -euo pipefail
-cd "$(dirname "${BASH_SOURCE[0]}")"
-ROOT="$(pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$SCRIPT_DIR"
+[ "$(basename "$SCRIPT_DIR")" = "analysis" ] && ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+cd "$ROOT"
 LABEL="com.securityrobot.dailyview"
 ACTION="install"
 TIME="${1:-09:00}"
@@ -55,7 +57,7 @@ write_plist() {
     <string>$LABEL</string>
     <key>ProgramArguments</key>
     <array>
-        <string>$ROOT/detect.sh</string>
+        <string>$SCRIPT_DIR/detect.sh</string>
         <string>--play</string>
         <string>--retention</string>
         <string>$DAYS</string>
