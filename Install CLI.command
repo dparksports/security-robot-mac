@@ -1,0 +1,61 @@
+#!/bin/bash
+# One double-click setup for the Terminal toolkit (./arm · ./disarm · ./status).
+# Downloads of the release zip land here: this prepares everything the CLI
+# needs, then offers the always-on armed agent. You only run it once.
+set -u
+cd "$(dirname "$0")"
+
+say() { echo; echo "── $1 ──────────────────────────────"; }
+
+say "checking Xcode Command Line Tools (swiftc)"
+if ! xcode-select -p >/dev/null 2>&1; then
+    echo "not installed — macOS will prompt you now (takes a few minutes)."
+    echo "Re-run this installer after it finishes."
+    xcode-select --install 2>/dev/null
+    read -n 1 -s -r -p "Press any key to close…"
+    exit 1
+fi
+echo "ok: $(xcode-select -p)"
+
+say "checking ffmpeg"
+if command -v ffmpeg >/dev/null 2>&1 || [ -x ./ffmpeg ]; then
+    echo "ok"
+else
+    echo "installing (install_ffmpeg.sh)…"
+    ./install_ffmpeg.sh || echo "⚠️  ffmpeg install failed — the viewer needs it; ./arm can still record."
+fi
+
+say "setting up the python environment (review suite)"
+if [ -x .venv/bin/python ] && .venv/bin/python -c "import numpy" >/dev/null 2>&1; then
+    echo "ok: .venv ready"
+else
+    python3 -m venv .venv && .venv/bin/python -m pip install --quiet numpy pillow \
+        && echo "ok: .venv created" \
+        || echo "⚠️  venv setup failed — detection tools need it; recording still works."
+fi
+
+say "compiling the recorders (first build takes ~30 s)"
+./run_timelapse.sh --help >/dev/null 2>&1 && echo "ok: timelapse builds" \
+    || echo "⚠️  timelapse build failed — see the message above."
+swiftc security_auth.swift -o security_auth 2>/dev/null && echo "ok: security_auth (Touch ID disarm)" \
+    || echo "⚠️  security_auth build failed — ./disarm needs it."
+
+say "always-on armed agent"
+if launchctl print "gui/$(id -u)/com.securityrobot.armed" >/dev/null 2>&1; then
+    echo "already installed and loaded."
+else
+    read -p "install it now? Recording survives crashes, logouts and reboots; stopping is ./disarm [y/N] " a
+    [ "${a:-N}" = "y" ] || [ "${a:-N}" = "Y" ] && ./install_arm_agent.sh
+fi
+
+say "ready"
+cat <<'EOF'
+  Terminal commands (from this folder):
+    ./arm        start recording (camera-verified before it claims success)
+    ./disarm     stop — Touch ID, an audit photo, a journal entry
+    ./status     one-glance state: armed? agent? today's journal
+    open night_playback/index.html     the multi-day review viewer
+    view_today.command                 refresh + open the viewer
+  The GUI app (SecurityRobotMac.app) is separate — same folder, its own arming.
+EOF
+read -n 1 -s -r -p "Press any key to close…"

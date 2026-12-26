@@ -51,6 +51,7 @@ deletes derived runs older than its days; the recordings are never touched.
 import argparse
 import glob
 import hashlib
+import html
 import http.server
 import json
 import os
@@ -59,6 +60,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import urllib.parse
 from datetime import datetime, timedelta
 
 from scene_scan import clock_offsets, ffprobe_json, on_the_clock, resolve_binary, start_time_of, video_geometry
@@ -174,7 +176,14 @@ footer{flex-shrink:0;background:var(--surf);border-top:1px solid var(--border);p
 <div id="warn"></div>
 <main>
   <div id="stage">
-    <video id="v" src="__VIDEO__" preload="auto" playsinline></video>
+    <video id="v" src="__VIDEO__" preload="auto" playsinline
+           onerror="document.getElementById('buildnote').style.display='flex'"></video>
+    <div id="buildnote" style="display:none;position:absolute;inset:0;background:#0b1020e6;color:#e5e7eb;
+         align-items:center;justify-content:center;text-align:center;font-size:14px;padding:24px">
+      <div>⏳ This session's video is being rebuilt right now (the nightly job or a
+        reconsolidation is stitching it).<br><br>The picture will appear here once the
+        build finishes — try again in a few minutes.</div>
+    </div>
     <div id="readout"><div id="clock">—</div><div id="source"></div></div>
   </div>
   <aside id="events"><h2>Events</h2><div id="evlist"></div></aside>
@@ -648,8 +657,12 @@ def stitch(ffmpeg, ffprobe, entries, holes, work_dir, out_path, quality, proxy_w
             handle.write(f"file '{piece}'\n")
 
     cmd = [ffmpeg, "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", listing]
+    # Build to a temp name and move into place only on success: with +faststart
+    # the output has no moov atom until ffmpeg's final remux pass, and a proxy
+    # served mid-build is exactly the "black video" the browser shows.
+    tmp_path = out_path + ".building"
     if quality == "original":
-        cmd += ["-c", "copy", out_path]
+        cmd += ["-c", "copy", tmp_path]
     else:
         # passthrough keeps the recordings' ~1 fps timing; ffmpeg's default would
         # repeat frames to fill the 15/30 fps rate the container advertises.
@@ -658,11 +671,16 @@ def stitch(ffmpeg, ffprobe, entries, holes, work_dir, out_path, quality, proxy_w
                 "-pix_fmt", "yuv420p", "-movflags", "+faststart"]
         if params[6]:                               # a session recorded without a mic has no audio
             cmd += ["-c:a", "aac", "-b:a", "32k", "-ac", str(min(params[4], 2))]
-        cmd.append(out_path)
+        cmd.append(tmp_path)
     print(f"   stitching {len(pieces)} pieces → {os.path.basename(out_path)} …", flush=True)
     result = subprocess.run(cmd, capture_output=True, timeout=6 * 3600)
     if result.returncode != 0:
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass
         raise RuntimeError(result.stderr.decode("utf-8", "replace").strip()[-400:] or "stitch failed")
+    os.replace(tmp_path, out_path)                  # atomic: the served file is always whole
     return timeline, cursor
 
 
@@ -1075,7 +1093,16 @@ def build_run(ffmpeg, ffprobe, entries, holes, run_dir, args, source="recorder",
             state = json.load(open(state_path))
         except (OSError, json.JSONDecodeError):
             state = {}
-    if not args.force and state.get("signature") == wanted and os.path.exists(video_path) and state.get("video") == video_name:
+    video_ok = False
+    if not args.force and state.get("signature") == wanted and os.path.exists(video_path) \
+            and state.get("video") == video_name:
+        # Integrity, not just existence: a proxy killed mid-build (or mid-faststart)
+        # has no moov atom and the browser shows it as a black player. Probe it.
+        probe = ffprobe_json(ffprobe, video_path, "-show_format")
+        video_ok = float(probe.get("format", {}).get("duration") or 0) > 0
+        if not video_ok:
+            print(f"        existing {video_name} is unreadable (incomplete build?) — rebuilding")
+    if video_ok:
         timeline, expected = state["segments"], state["video_duration"]
         print(f"        video unchanged — reusing {video_name}")
     else:
@@ -1423,8 +1450,391 @@ def consolidate(args, ffmpeg, ffprobe, out_dir, days=None):
     return build_index([info for _page, info in built], out_dir), built
 
 
+# ── inspect player: a scrub page for ANY scanned video + its event JSONs ───
+
+INSPECT_LANE_KINDS = [
+    ("movement", ["movement", "presence"]),
+    ("sound", ["sound"]),
+    ("lighting", ["light_in_dark", "light_on", "light_off", "exposure_change",
+                  "saturated", "no_picture"]),
+    ("door", ["door_opened", "door_closed", "door_transit"]),
+    ("journal", ["session_start", "rotate", "stop", "snapshot", "child_exit",
+                 "writer_error", "guard_disk", "guard_watchdog", "start_failed",
+                 "finalize_missing"]),
+]
+LANE_COLOR = {"movement": "#ef4444", "sound": "#f59e0b", "lighting": "#3b82f6",
+              "door": "#22c55e", "journal": "#8b5cf6", "other": "#64748b"}
+
+_INSPECT_DIR = [None]     # the folder load_inspect_events copies thumbnails into
+
+INSPECT_TEMPLATE = """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Inspect — __TITLE_SAFE__</title>
+<style>
+  :root{--bg:#0b1020;--panel:#111827;--text:#e5e7eb;--dim:#64748b;--accent:#6366f1;--line:#1f2937}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;display:flex;height:100vh}
+  #main{flex:1;display:flex;flex-direction:column;min-width:0}
+  header{padding:10px 16px;border-bottom:1px solid var(--line)}
+  header h1{margin:0;font-size:15px;font-weight:600}
+  header .meta{color:var(--dim);font-size:12px;margin-top:2px}
+  #stage{position:relative;flex:1;background:#000;display:flex;align-items:center;justify-content:center;min-height:0}
+  video{max-width:100%;max-height:100%;outline:none}
+  #tlwrap{padding:8px 16px 4px;border-top:1px solid var(--line);background:var(--panel)}
+  #tl{width:100%;cursor:crosshair;display:block}
+  #bar{display:flex;gap:8px;align-items:center;padding:6px 16px 12px;background:var(--panel);flex-wrap:wrap}
+  button,select{background:#1f2937;color:var(--text);border:1px solid #374151;border-radius:6px;padding:4px 10px;font:12px inherit;cursor:pointer}
+  button:hover{background:#374151}
+  button.on{background:var(--accent);border-color:var(--accent)}
+  kbd{background:#1f2937;border:1px solid #374151;border-radius:4px;padding:0 5px;font-size:11px;color:var(--dim)}
+  .hint{color:var(--dim);font-size:11px;margin-left:auto}
+  #side{width:320px;border-left:1px solid var(--line);display:flex;flex-direction:column;background:var(--panel)}
+  #filters{display:flex;flex-wrap:wrap;gap:6px;padding:10px 12px;border-bottom:1px solid var(--line)}
+  .chip{font-size:11px;padding:2px 8px;border-radius:999px;border:1px solid #374151;cursor:pointer;user-select:none}
+  .chip.off{opacity:.35}
+  #list{overflow-y:auto;flex:1}
+  .ev{display:flex;gap:8px;padding:7px 12px;cursor:pointer;border-left:3px solid transparent}
+  .ev:hover{background:#1f2937}
+  .ev.active{border-left-color:var(--accent);background:#1e2438}
+  .ev img{width:64px;height:36px;object-fit:cover;border-radius:4px;background:#000}
+  .ev .t{font-family:ui-monospace,monospace;font-size:12px;color:var(--text);white-space:nowrap}
+  .ev .k{font-size:11px;font-weight:600}
+  .ev .d{font-size:11px;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:170px}
+  #tip{position:fixed;background:#1f2937;border:1px solid #374151;border-radius:6px;padding:6px 8px;font-size:11px;pointer-events:none;display:none;z-index:5;max-width:280px}
+</style></head>
+<body>
+<div id="main">
+  <header><h1>🔍 Inspect — __TITLE_SAFE__</h1>
+    <div class="meta" id="meta"></div></header>
+  <div id="stage"><video id="v" src="__VIDEO__" preload="auto" playsinline controls></video></div>
+  <div id="tlwrap"><canvas id="tl" height="150"></canvas></div>
+  <div id="bar">
+    <button id="prev" title="previous event">◀ event</button>
+    <button id="next" title="next event">event ▶</button>
+    <button id="review" title="play 5s before → 10s after each event">▶⏩ review</button>
+    <select id="speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option>
+      <option value="2">2×</option><option value="4">4×</option></select>
+    <span class="hint"><kbd>space</kbd> play · <kbd>←</kbd><kbd>→</kbd> 5 s · <kbd>shift</kbd>+ 30 s ·
+      <kbd>[</kbd><kbd>]</kbd> event · <kbd>r</kbd> review · click a tick to seek</span>
+  </div>
+</div>
+<div id="side"><div id="filters"></div><div id="list"></div></div>
+<div id="tip"></div>
+<script>
+const DATA = __DATA__;
+const DUR = DATA.duration || 1;
+const LANES = DATA.lanes.map(l => l.lane);
+const COLOR = {}; DATA.lanes.forEach(l => COLOR[l.lane] = l.color);
+const EV = DATA.events;
+const CORR = 5;                                   // movement+sound within 5 s = actor present
+const video = document.getElementById('v');
+const canvas = document.getElementById('tl');
+const tip = document.getElementById('tip');
+let filters = {}; LANES.forEach(l => filters[l] = true);
+let review = false, reviewIdx = -1, hoverEv = null;
+
+function fmtWall(sec){
+  if (sec == null || isNaN(sec)) return '—';
+  const base = DATA.start ? new Date(DATA.start.replace(' ', 'T')) : null;  // local, like the recorder
+  if (base && !isNaN(base)) { const d = new Date(base.getTime() + sec * 1000);
+    return d.toTimeString().slice(0, 8); }
+  const s = Math.floor(sec), m = Math.floor(s / 60), h = Math.floor(m / 60);
+  return (h ? h + ':' + String(m % 60).padStart(2, '0') : m) + ':' + String(s % 60).padStart(2, '0');
+}
+function visible(){ return EV.filter(e => filters[e.lane]); }
+function corrBands(){                            // movement+sound co-occurring = actor present
+  const mov = EV.filter(e => (e.lane === 'movement') && filters[e.lane]);
+  const snd = EV.filter(e => (e.lane === 'sound') && filters[e.lane]);
+  const bands = [];
+  for (const m of mov) for (const s of snd) {
+    const a = Math.min(m.t, s.t) - CORR, b = Math.max(m.end, s.end) + CORR;
+    if (b >= a && b - a < 600) bands.push([Math.max(0, a), Math.min(DUR, b)]);
+  }
+  bands.sort((x, y) => x[0] - y[0]);
+  const merged = [];
+  for (const b of bands) {
+    if (merged.length && b[0] <= merged[merged.length - 1][1])
+      merged[merged.length - 1][1] = Math.max(merged[merged.length - 1][1], b[1]);
+    else merged.push(b.slice());
+  }
+  return merged;
+}
+function draw(){
+  const w = canvas.clientWidth, dpr = window.devicePixelRatio || 1;
+  canvas.width = w * dpr; canvas.height = 150 * dpr;
+  canvas.style.height = '150px';
+  const ctx = canvas.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const laneH = 22, top = 30, x = t => Math.max(0, Math.min(w, t / DUR * w));
+  ctx.fillStyle = '#111827'; ctx.fillRect(0, 0, w, 150);
+  // ruler
+  ctx.fillStyle = '#64748b'; ctx.font = '10px ui-monospace,monospace';
+  const stepSec = DUR > 21600 ? 3600 : DUR > 3600 ? 1800 : 600;
+  for (let t = 0; t <= DUR; t += stepSec) {
+    ctx.fillRect(x(t), top - 6, 1, 3);
+    ctx.fillText(fmtWall(t), Math.min(x(t) + 3, w - 58), top - 10);
+  }
+  // actor-present bands
+  for (const b of corrBands()) {
+    ctx.fillStyle = 'rgba(239,68,68,.13)';
+    ctx.fillRect(x(b[0]), top, Math.max(2, x(b[1]) - x(b[0])), laneH * LANES.length);
+    ctx.fillStyle = 'rgba(239,68,68,.55)'; ctx.font = '9px sans-serif';
+    if (x(b[1]) - x(b[0]) > 42) ctx.fillText('actor present', x(b[0]) + 4, top + laneH * 1.2);
+  }
+  // lanes
+  LANES.forEach((lane, li) => {
+    const y = top + li * laneH;
+    ctx.fillStyle = '#0b1020'; ctx.fillRect(0, y + 1, w, laneH - 2);
+    ctx.fillStyle = '#1f2937'; ctx.fillRect(0, y + laneH - 1, w, 1);
+    ctx.fillStyle = COLOR[lane] || '#64748b'; ctx.font = '9px sans-serif';
+    ctx.fillText(lane, 4, y + 11);
+    if (filters[lane]) for (const e of EV) if (e.lane === lane) {
+      const ex = x(e.t), ew = Math.max(3, x(e.end) - ex);
+      ctx.globalAlpha = hoverEv === e ? 1 : .8;
+      ctx.fillRect(ex, y + 4, ew, laneH - 9);
+      ctx.globalAlpha = 1;
+    }
+  });
+  // playhead
+  const px = x(video.currentTime || 0);
+  ctx.fillStyle = '#e5e7eb'; ctx.fillRect(px - 1, top - 6, 2, laneH * LANES.length + 6);
+}
+function relist(){
+  const list = document.getElementById('list'); list.innerHTML = '';
+  for (const e of visible()) {
+    const div = document.createElement('div'); div.className = 'ev'; div.dataset.t = e.t;
+    div.innerHTML = (e.thumb ? `<img src="${e.thumb}" loading="lazy">` : `<div style="width:64px"></div>`)
+      + `<div><div class="t">${fmtWall(e.t)}</div><div class="k" style="color:${COLOR[e.lane]}">${e.kind}${e.score ? ' ' + e.score.toFixed(0) + '%' : ''}</div>`
+      + `<div class="d" title="${e.detail.replace(/"/g, '&quot;')}">${e.detail || ' '}</div></div>`;
+    div.onclick = () => seekTo(e.t - 2);
+    list.appendChild(div);
+  }
+  const f = document.getElementById('filters'); f.innerHTML = '';
+  for (const lane of LANES) {
+    const c = document.createElement('span'); c.className = 'chip' + (filters[lane] ? '' : ' off');
+    c.style.color = COLOR[lane]; c.textContent = lane;
+    c.onclick = () => { filters[lane] = !filters[lane]; c.classList.toggle('off'); relist(); draw(); };
+    f.appendChild(c);
+  }
+}
+function seekTo(t){ video.currentTime = Math.max(0, Math.min(DUR - .1, t)); }
+function hop(dir){
+  const evs = visible().sort((a, b) => a.t - b.t);
+  const now = video.currentTime || 0;
+  const next = dir > 0 ? evs.find(e => e.t > now + .5)
+                       : [...evs].reverse().find(e => e.t < now - .5);
+  if (next) seekTo(next.t - 2);
+}
+// review: play 5 s before → 10 s after each visible event at 2×
+function setReview(on){
+  review = on; document.getElementById('review').classList.toggle('on', on);
+  if (on) {
+    const evs = visible().sort((a, b) => a.t - b.t);
+    if (!evs.length) { setReview(false); return; }
+    reviewIdx = 0; video.playbackRate = 2; hopToReviewEvent(evs);
+  } else { video.playbackRate = parseFloat(document.getElementById('speed').value); }
+}
+function hopToReviewEvent(evs){
+  const ev = evs[reviewIdx];
+  if (!ev) { setReview(false); return; }
+  seekTo(Math.max(0, ev.t - 5)); video.play();
+}
+video.addEventListener('timeupdate', () => {
+  if (!review) return;
+  const evs = visible().sort((a, b) => a.t - b.t);
+  const ev = evs[reviewIdx];
+  if (!ev) { setReview(false); return; }
+  if (video.currentTime >= Math.min(DUR - .2, ev.end + 10)) {
+    reviewIdx += 1; hopToReviewEvent(evs);
+  }
+});
+video.addEventListener('timeupdate', () => {
+  const now = video.currentTime || 0;
+  let active = null;
+  for (const e of visible()) if (now >= e.t - 2 && now <= e.end + 10) active = e;
+  document.querySelectorAll('.ev').forEach((el, i) => {
+    const evs = visible(); el.classList.toggle('active', evs[i] && evs[i] === active);
+    if (evs[i] === active) el.scrollIntoView({block: 'nearest'});
+  });
+});
+// scrub + hover + click-to-seek on the canvas
+let scrubbing = false;
+canvas.addEventListener('pointerdown', e => { scrubbing = true; canvas.setPointerCapture(e.pointerId);
+  seekTo((e.offsetX / canvas.clientWidth) * DUR); });
+canvas.addEventListener('pointermove', e => {
+  if (scrubbing) seekTo((e.offsetX / canvas.clientWidth) * DUR);
+  const t = (e.offsetX / canvas.clientWidth) * DUR;
+  hoverEv = null;
+  for (const ev of visible()) if (Math.abs((ev.t + ev.end) / 2 - t) * canvas.clientWidth < 8
+      || (t >= ev.t && t <= ev.end)) { hoverEv = ev; break; }
+  if (hoverEv) {
+    tip.style.display = 'block';
+    tip.style.left = (e.clientX + 12) + 'px'; tip.style.top = (e.clientY + 10) + 'px';
+    tip.innerHTML = `<b style="color:${COLOR[hoverEv.lane]}">${hoverEv.kind}</b> ${fmtWall(hoverEv.t)}`
+      + `<br>${hoverEv.detail || ''}`;
+    canvas.style.cursor = 'pointer';
+  } else { tip.style.display = 'none'; canvas.style.cursor = 'crosshair'; }
+  draw();
+});
+canvas.addEventListener('pointerup', () => scrubbing = false);
+canvas.addEventListener('pointerleave', () => { tip.style.display = 'none'; });
+document.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+  if (e.code === 'Space') { e.preventDefault(); video.paused ? video.play() : video.pause(); }
+  else if (e.key === 'ArrowLeft') seekTo((video.currentTime || 0) - (e.shiftKey ? 30 : 5));
+  else if (e.key === 'ArrowRight') seekTo((video.currentTime || 0) + (e.shiftKey ? 30 : 5));
+  else if (e.key === '[') hop(-1);
+  else if (e.key === ']') hop(1);
+  else if (e.key === 'r' || e.key === 'R') setReview(!review);
+});
+document.getElementById('prev').onclick = () => hop(-1);
+document.getElementById('next').onclick = () => hop(1);
+document.getElementById('review').onclick = () => setReview(!review);
+document.getElementById('speed').onchange = e => video.playbackRate = parseFloat(e.target.value);
+window.addEventListener('resize', draw);
+document.getElementById('meta').textContent =
+  (DATA.start ? 'start ' + DATA.start + ' · ' : '') + 'ends ' + fmtWall(DUR)
+  + ' · ' + Math.round(DUR / 360) / 10 + ' h · ' + EV.length + ' events';
+relist(); draw();
+</script></body></html>
+"""
+
+def _kind_lane(kind):
+    for lane, kinds in INSPECT_LANE_KINDS:
+        if kind in kinds:
+            return lane
+    return "other"
+
+def _video_start(video, start_arg):
+    if start_arg:
+        return datetime.strptime(start_arg, "%Y-%m-%d %H:%M:%S")
+    m = re.search(r"(\d{4})-(\d{2})-(\d{2})[_ ](\d{2})-(\d{2})-(\d{2})", os.path.basename(video))
+    if m:
+        return datetime(*[int(v) for v in m.groups()])
+    return None
+
+def load_inspect_events(paths, video_start, duration):
+    """Normalize detect-tool JSON exports and recorder events.jsonl files into
+    one event list: {t, end, kind, lane, score, detail, thumb}. t is seconds
+    from the video's first frame."""
+    out, copied, skipped = [], 0, 0
+    for n, path in enumerate(paths or []):
+        raw = open(path, encoding="utf-8").read()
+        doc = None
+        try:
+            doc = json.loads(raw)                      # whole-document JSON first
+        except json.JSONDecodeError:
+            pass
+        if isinstance(doc, dict) and "events" in doc:
+            events = doc["events"]
+        elif isinstance(doc, list):
+            events = doc
+        else:                                          # fall back to JSONL (events.jsonl)
+            events = []
+            for line in raw.splitlines():
+                line = line.strip()
+                if line.startswith("{"):
+                    try:
+                        events.append(json.loads(line))
+                    except json.JSONDecodeError:
+                        pass
+        for e in events:
+            kind = e.get("kind") or e.get("event") or "other"
+            lane = e.get("lane") or _kind_lane(kind)
+            if e.get("ts"):
+                try:
+                    t0 = datetime.fromisoformat(e["ts"])
+                except ValueError:
+                    continue
+                t = (t0 - video_start).total_seconds() if video_start else None
+            else:
+                st = e.get("start")
+                if isinstance(st, str):
+                    try:
+                        t = (datetime.fromisoformat(st) - video_start).total_seconds() if video_start else None
+                        if t is None:
+                            t = 0.0
+                    except ValueError:
+                        t = float(re.findall(r"\d+:\d+[\d.:]*", st)[0].replace(":", ".")) if re.findall(r"\d+:\d+[\d.:]*", st) else None
+                elif isinstance(st, (int, float)):
+                    t = float(st)
+                else:
+                    continue
+            if t is None:
+                skipped += 1
+                continue
+            end = t + max(1.0, (e.get("duration_s") or 0.0))
+            thumb = e.get("thumbnail_path")
+            thumb_rel = None
+            if thumb and os.path.exists(thumb):
+                copied += 1
+                thumb_rel = "thumb_%03d.jpg" % copied
+            out.append({"t": round(max(0.0, min(t, duration)), 2),
+                        "end": round(end, 2), "kind": kind, "lane": lane,
+                        "score": e.get("score"), "detail": (e.get("detail") or "")[:120],
+                        "thumb": thumb_rel})
+            if thumb_rel:
+                shutil.copyfile(thumb, os.path.join(_INSPECT_DIR[0], thumb_rel))
+    return out, skipped
+
+def build_inspect(args, ffmpeg, ffprobe, out_dir):
+    """--inspect: one scrub page for one video + any scan-event JSONs.
+    Derived-copy discipline applies here too: the folder holds a symlink to
+    the source and its events — the source is never moved or modified."""
+    video = os.path.abspath(args.inspect)
+    if not os.path.exists(video):
+        sys.exit(f"❌ no such video: {video}")
+    slug = re.sub(r"[^A-Za-z0-9._-]", "_", os.path.splitext(os.path.basename(video))[0])[:60]
+    folder = os.path.join(out_dir, f"inspect-{slug}")
+    os.makedirs(folder, exist_ok=True)
+    _INSPECT_DIR[0] = folder
+
+    info = ffprobe_json(ffprobe, video, "-show_format")
+    duration = float(info.get("format", {}).get("duration") or 0.0)
+    video_start = _video_start(video, args.start)
+    if not video_start:
+        print("   ⚠️  no start time in the filename — pass --start; event wall times become offsets")
+
+    link = os.path.join(folder, os.path.basename(video))
+    if os.path.islink(link) or os.path.exists(link):
+        os.remove(link)
+    os.symlink(video, link)
+
+    events, skipped = load_inspect_events(args.inspect_events, video_start, duration)
+    events.sort(key=lambda e: e["t"])
+    title = os.path.basename(video)
+    data = {
+        "video": title,
+        "title": title,
+        "start": video_start.strftime("%Y-%m-%d %H:%M:%S") if video_start else None,
+        "duration": duration,
+        "events": events,
+        "lanes": [{"lane": lane, "color": LANE_COLOR[lane]} for lane, _ in INSPECT_LANE_KINDS] + [
+            {"lane": "other", "color": LANE_COLOR["other"]}],
+    }
+    page = (INSPECT_TEMPLATE
+            .replace("__DATA__", json.dumps(data, default=str))
+            .replace("__TITLE_SAFE__", html.escape(title))
+            .replace("__VIDEO__", urllib.parse.quote(title)))
+    html_path = os.path.join(folder, "inspect.html")
+    open(html_path, "w", encoding="utf-8").write(page)
+    rel = os.path.relpath(html_path)
+    print(f"   🔍 inspect page: {rel}  ({len(events)} events"
+          + (f", {skipped} skipped outside the video" if skipped else "") + ")")
+    print(f"      video: {os.path.relpath(link)} → {video}")
+    return html_path
+
+
 def main():
     parser = argparse.ArgumentParser(description="Scrub whole recording runs as one video each.")
+    parser.add_argument("--inspect", metavar="VIDEO",
+                        help="Build a multi-lane event-scrub inspect page for one video instead "
+                             "of the usual run players (pair with --inspect-events)")
+    parser.add_argument("--inspect-events", nargs="*", default=[],
+                        help="Event files to overlay: detect_intrusion / detect_roi JSON exports "
+                             "and the recorder's events.jsonl journals (lane per kind)")
+    parser.add_argument("--start", metavar="'YYYY-MM-DD HH:MM:SS'",
+                        help="Recording start time for --inspect (default: parsed from the filename)")
     parser.add_argument("files", nargs="*",
                         help="Recordings to include (default: every timelapse_*.mov in recordings/ and here)")
     parser.add_argument("--output", default=OUTPUT_DIR,
@@ -1463,6 +1873,35 @@ def main():
     ffmpeg, ffprobe = resolve_binary("ffmpeg"), resolve_binary("ffprobe")
     out_dir = os.path.abspath(args.output)
     os.makedirs(out_dir, exist_ok=True)
+
+    if args.inspect:
+        html_path = build_inspect(args, ffmpeg, ffprobe, out_dir)
+        url_path = os.path.relpath(html_path, out_dir).replace(os.sep, "/")
+        page_url = f"http://127.0.0.1:{args.serve or DEFAULT_SERVE_PORT}/{url_path}"
+        if args.serve:
+            import functools
+            SERVE_STATE.update(args=args, ffmpeg=ffmpeg, ffprobe=ffprobe, out_dir=out_dir)
+
+            class Serving(RangeHandler):
+                allow_delete = True
+                allow_rebuild = True
+
+            handler = functools.partial(Serving, directory=out_dir)
+            print(f"\n   serving {out_dir} at http://127.0.0.1:{args.serve}/ (Ctrl+C to stop)")
+            try:
+                server = http.server.ThreadingHTTPServer(("127.0.0.1", args.serve), handler)
+            except OSError:
+                print("   … a server is already on that port — open the page there instead")
+                if args.open:
+                    subprocess.Popen(["open", page_url])
+                return
+            if args.open:
+                subprocess.Popen(["open", page_url])
+            server.serve_forever()
+        else:
+            print(f"   open via the view server: {page_url}")
+        return
+
     pruned, freed = prune_runs(out_dir, args.retention)
     if pruned:
         print(f"   🗑  pruned {pruned} derived run(s) older than {args.retention:g} days — "

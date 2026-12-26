@@ -1,0 +1,44 @@
+#!/bin/bash
+# One-glance state of the security robot — the first troubleshooting step.
+#   ./status
+cd "$(dirname "${BASH_SOURCE[0]}")"
+
+REC="not running"
+PID=$(pgrep -x timelapse | head -1)
+[ -n "$PID" ] && REC="running (pid $PID)"
+AGENT="not installed  (install: ./install_arm_agent.sh)"
+launchctl print "gui/$(id -u)/com.securityrobot.armed" >/dev/null 2>&1 \
+  && AGENT="installed & loaded"
+
+echo "── Security Robot ──────────────────────────────────"
+printf '  recorder : %s\n' "$REC"
+printf '  agent    : %s\n' "$AGENT"
+
+TODAY=$(date +%F)
+J="$PWD/recordings/$TODAY/events.jsonl"
+if [ -f "$J" ]; then
+  echo "  journal  : $J  (last 6 events)"
+  tail -6 "$J" | python3 -c "
+import sys, json
+for line in sys.stdin:
+    try: e = json.loads(line)
+    except Exception: continue
+    extra = ' '.join(f'{k}={e[k]}' for k in ('reason','sender','code') if e.get(k))
+    print(f\"    {e.get('ts','')[:19]}  {e.get('event','')} {extra}\")"
+else
+  echo "  journal  : none today (arm to start one)"
+fi
+
+A="$HOME/.securityrobot/audit.log"
+if [ -f "$A" ]; then
+  echo "  audit    : $A  (last 4 commands)"
+  tail -4 "$A" | sed 's/^/    /'
+fi
+
+D="$PWD/recordings/$TODAY"
+if [ -d "$D" ]; then
+  printf '  today    : %s of footage in recordings/%s\n' "$(du -sh "$D" 2>/dev/null | cut -f1)" "$TODAY"
+fi
+printf '  disk     : %s free\n' "$(df -H / | awk 'NR==2 {print $4}')"
+echo "────────────────────────────────────────────────────"
+echo "  arm: ./arm    disarm: ./disarm    viewer: night_playback/index.html"

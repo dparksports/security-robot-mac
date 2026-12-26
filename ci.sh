@@ -70,7 +70,7 @@ run "lint mac app plist" plutil -lint SecurityRobotMac/Info-Mac.plist
 # Shell scripts: syntax only
 for f in *.sh; do run "bash -n $f" bash -n "$f"; done
 for f in *.command; do [ -e "$f" ] && run "bash -n $f" bash -n "$f"; done
-for f in arm disarm; do [ -e "$f" ] && run "bash -n $f" bash -n "$f"; done
+for f in arm disarm status; do [ -e "$f" ] && run "bash -n $f" bash -n "$f"; done
 run "bash -n build_app.sh" bash -n SecurityRobotMac/build_app.sh
 
 # Python: compile without executing
@@ -82,6 +82,7 @@ PY=".venv/bin/python"
 if [ -x "$PY" ] && "$PY" -c "import numpy" >/dev/null 2>&1; then
   run "import detection tools" "$PY" -c "import detect_intrusion, detect_gaps, scene_scan, session_player, detect_roi"
   run "scene_scan selftest" "$PY" scene_scan.py --selftest
+  run "detect_roi door-state selftest" "$PY" detect_roi.py --selftest
 else
   echo "=== import detection tools ... SKIP (no .venv with numpy)"
   echo "=== scene_scan selftest ... SKIP (no .venv with numpy)"

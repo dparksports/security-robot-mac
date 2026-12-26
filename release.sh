@@ -56,13 +56,24 @@ git push origin "${TAG}"
 # 6. Build the downloadable artifacts: ad-hoc-signed .app + installer,
 # zipped and checksummed (SHA256SUMS.txt feeds the README verify step).
 STAGE="$(mktemp -d)/robot-mac-gui-${TAG}"
-mkdir -p "${STAGE}"
+mkdir -p "${STAGE}/cli"
 ASSET_ARGS=""
 if ./SecurityRobotMac/build_app.sh; then
     cp -R SecurityRobotMac/build/SecurityRobotMac.app "${STAGE}/"
     cp "SecurityRobotMac/build/Install Security Robot.command" "${STAGE}/"
+    # The Terminal toolkit rides in the same zip: ./arm · ./disarm · ./status
+    # and the review suite — the GUI door and the CLI door from one download.
+    CLI_FILES=(arm disarm status Arm.command Disarm.command
+        install_arm_agent.sh install_ffmpeg.sh install_view_server.sh install_daily_view.sh
+        run_timelapse.sh run_security.sh timelapse.swift timelapse_security.swift
+        security_auth.swift Info.plist view_today.command detect.sh ci.sh
+        session_player.py detect_intrusion.py detect_gaps.py detect_roi.py scene_scan.py
+        gen_player.py summarize_coverage.py update_calendar.py)
+    for f in "${CLI_FILES[@]}"; do cp "$f" "${STAGE}/cli/" 2>/dev/null || echo "WARN: cli file missing: $f"; done
+    cp -R templates "${STAGE}/cli/templates" 2>/dev/null || true
+    cp "Install CLI.command" "${STAGE}/" 2>/dev/null || echo "WARN: Install CLI.command missing"
     (cd "${STAGE}" \
-        && zip -qry "robot-mac-gui-${TAG}-macos-arm64.zip" SecurityRobotMac.app "Install Security Robot.command" \
+        && zip -qry "robot-mac-gui-${TAG}-macos-arm64.zip" SecurityRobotMac.app "Install Security Robot.command" "Install CLI.command" cli \
         && shasum -a 256 "robot-mac-gui-${TAG}-macos-arm64.zip" > SHA256SUMS.txt)
     ASSET_ARGS="${STAGE}/robot-mac-gui-${TAG}-macos-arm64.zip ${STAGE}/SHA256SUMS.txt"
     echo "--- Artifacts: ${ASSET_ARGS} ---"

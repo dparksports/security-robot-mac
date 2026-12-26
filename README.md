@@ -30,7 +30,24 @@ open SecurityRobotMac.app                #   "Install Security Robot.command")
 
 Grant Camera and Microphone access on first launch.
 
-The command-line recorder itself is not shipped prebuilt in this repository's releases — build it from source with `swiftc` (see [Usage](#usage) below). An older prebuilt CLI zip (`robot-security-timelapse-v1.0.0-macos-arm64.zip`) exists only on the superseded duplicate repository's release page.
+**Two ways to run — one download.** The release zip carries both doors:
+
+1. **GUI app** — `Install Security Robot.command` (PIN-gated alarm, IR night capture, tamper chain).
+2. **Terminal agent** — double-click **`Install CLI.command`** once (checks the Swift compiler,
+   installs ffmpeg, sets up the review venv, offers the always-on agent). Then, from that folder:
+
+```bash
+./arm        # 🟢 start recording — camera-verified before it claims success
+./disarm     # 🔒 stop — Touch ID, an audit photo, a journal entry (recorder journals every event)
+./status     # one glance: armed? agent installed? today's journal, audit log, disk
+```
+
+The recorder is built from source on first arm (`swiftc`, part of the setup above) — the scripts
+themselves ship in the zip's `cli/` folder. `./disarm` is the only stop that leaves an audit photo;
+anything else that ends a session (kill, logout, crash) is journaled with its exit code, and every
+Touch ID disarm attempt — granted or denied — is photographed and logged to
+`~/.securityrobot/audit.log`. See [Usage](#usage) below for the agent, the review viewer
+(`view_today.command`), and the detection suite.
 
 ## Features
 - Captures time-lapse frames from the default Mac camera at configurable intervals
