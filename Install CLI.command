@@ -48,8 +48,17 @@ else
     [ "${a:-N}" = "y" ] || [ "${a:-N}" = "Y" ] && ./install_arm_agent.sh
 fi
 
+say "menu-bar toggle (🟢/🔴 in the top menu bar)"
+if launchctl print "gui/$(id -u)/com.securityrobot.menubar" >/dev/null 2>&1; then
+    echo "already installed."
+else
+    read -p "install it now? Arm/disarm from the menu bar, no Terminal needed [y/N] " m
+    [ "${m:-N}" = "y" ] || [ "${m:-N}" = "Y" ] && ./install_arm_agent.sh menubar
+fi
+
 say "ready"
 cat <<'EOF'
+  Easiest control: the 🟢/🔴 toggle at the right end of the top menu bar.
   Terminal commands (from this folder):
     ./arm        start recording (camera-verified before it claims success)
     ./disarm     stop — Touch ID, an audit photo, a journal entry

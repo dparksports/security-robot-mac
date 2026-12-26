@@ -47,6 +47,12 @@ if [ "$AUTH" -eq 0 ]; then
     echo "Not armed — nothing to stop."
     audit "not_armed"
   fi
+  # Consolidate yesterday+today in the background right after stopping: the
+  # review of the session that just ended is ready before anyone opens the
+  # viewer (the 09:00 daily job stays as the safety net).
+  if [ -x .venv/bin/python ] && ! pgrep -f "session_player.py" >/dev/null 2>&1; then
+    nohup .venv/bin/python session_player.py --days 2 >/dev/null 2>&1 &
+  fi
   exit 0
 fi
 

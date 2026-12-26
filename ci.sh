@@ -33,6 +33,14 @@ run "typecheck timelapse_security" swiftc -typecheck timelapse_security.swift
 run "typecheck clock" swiftc -typecheck clock.swift
 run "build stamp_templates" swiftc stamp_templates.swift -o stamp_templates
 run "build security_auth" swiftc security_auth.swift -o security_auth
+# Menu-bar toggle: two-step build (the macOS 27 linker rejects one-shot -sectcreate)
+run "build menu bar toggle" bash -c '
+  set -e
+  swiftc -emit-object menu_bar.swift -o .menubar.o
+  clang .menubar.o -o SecurityRobotMenuBar \
+    -Wl,-sectcreate,__TEXT,__info_plist,'"$(pwd)"'/Info-menu.plist
+  rm -f .menubar.o
+'
 
 # Mac GUI app: typecheck via the swiftc path (works with command line tools);
 # full .app assembly is SecurityRobotMac/build_app.sh.

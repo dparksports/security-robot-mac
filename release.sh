@@ -66,7 +66,8 @@ if ./SecurityRobotMac/build_app.sh; then
     CLI_FILES=(arm disarm status Arm.command Disarm.command
         install_arm_agent.sh install_ffmpeg.sh install_view_server.sh install_daily_view.sh
         run_timelapse.sh run_security.sh timelapse.swift timelapse_security.swift
-        security_auth.swift Info.plist view_today.command detect.sh ci.sh
+        security_auth.swift Info.plist Info-menu.plist menu_bar.swift
+        view_today.command detect.sh ci.sh
         session_player.py detect_intrusion.py detect_gaps.py detect_roi.py scene_scan.py
         gen_player.py summarize_coverage.py update_calendar.py)
     for f in "${CLI_FILES[@]}"; do cp "$f" "${STAGE}/cli/" 2>/dev/null || echo "WARN: cli file missing: $f"; done

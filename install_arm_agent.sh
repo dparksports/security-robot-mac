@@ -38,7 +38,8 @@ case "${1:-}" in
   disarm)    ACTION="disarm" ;;
   arm)       ACTION="arm" ;;
   uninstall) ACTION="uninstall" ;;
-  *) echo "usage: $0 [--print|disarm|arm|uninstall]"; exit 1 ;;
+  menubar)   ACTION="menubar" ;;
+  *) echo "usage: $0 [--print|disarm|arm|uninstall|menubar]"; exit 1 ;;
 esac
 
 PY="$ROOT/.venv/bin/python"
@@ -93,8 +94,41 @@ case "$ACTION" in
   uninstall)
     unload
     rm -f "$PLIST"
+    launchctl bootout "gui/$(id -u)/com.securityrobot.menubar" 2>/dev/null || true
+    rm -f "$HOME/Library/LaunchAgents/com.securityrobot.menubar.plist" \
+          "$HOME/Applications/SecurityRobotMenuBar"
     echo "🗑  removed $LABEL — no auto-arm; recording is started by hand: ./run_timelapse.sh"
     audit "uninstalled"
+    ;;
+  menubar)
+    # The 🟢/🔴 menu-bar toggle: a remote control that shells out to ./arm and
+    # ./disarm, so Touch ID, audit photos and journaling keep one implementation.
+    swiftc -emit-object menu_bar.swift -o "${ROOT}/.menubar.o"
+    clang "${ROOT}/.menubar.o" -o "${ROOT}/SecurityRobotMenuBar" \
+      -Wl,-sectcreate,__TEXT,__info_plist,"${ROOT}/Info-menu.plist"
+    rm -f "${ROOT}/.menubar.o"
+    mkdir -p "$HOME/Applications"
+    cp -f "${ROOT}/SecurityRobotMenuBar" "$HOME/Applications/SecurityRobotMenuBar"
+    MP="$HOME/Library/LaunchAgents/com.securityrobot.menubar.plist"
+    cat > "$MP" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>com.securityrobot.menubar</string>
+    <key>ProgramArguments</key><array>
+        <string>$HOME/Applications/SecurityRobotMenuBar</string>
+    </array>
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><true/>
+</dict>
+</plist>
+EOF
+    plutil -lint "$MP" >/dev/null
+    launchctl bootout "gui/$(id -u)/com.securityrobot.menubar" 2>/dev/null || true
+    launchctl bootstrap "gui/$(id -u)" "$MP"
+    echo "🟢🔴 menu-bar toggle installed — look for it at the right end of the top menu bar."
+    audit "menubar installed"
     ;;
   disarm)
     unload
@@ -103,6 +137,9 @@ case "$ACTION" in
     echo "🔒 Disarmed — recording stopped (file finalized)."
     echo "   Re-arm with: $0 arm   · the agent stays installed for the next login."
     audit "disarmed method=unload (no Touch ID photo on this path)"
+    if [ -x "$ROOT/.venv/bin/python" ] && ! pgrep -f "session_player.py" >/dev/null 2>&1; then
+      nohup "$ROOT/.venv/bin/python" "$ROOT/session_player.py" --days 2 >/dev/null 2>&1 &
+    fi
     ;;
   arm)
     [ -f "$PLIST" ] || { echo "❌ not installed — run: $0"; exit 1; }
@@ -129,6 +166,8 @@ case "$ACTION" in
       echo "🎥 verified: frames are flowing. Disarm with Touch ID: ./disarm   · re-arm: $0 arm"
       echo "    Log: armed_session.log · recordings land in recordings/<day>/"
       audit "installed verified"
+      read -p "also install the menu-bar toggle (🟢/🔴 in the top menu bar)? [y/N] " mb
+      [ "${mb:-N}" = "y" ] || [ "${mb:-N}" = "Y" ] && "$0" menubar
     else
       audit "installed unverified (still starting)"
       echo "ℹ️  still starting — check armed_session.log in a moment for 'Time-lapse started'."

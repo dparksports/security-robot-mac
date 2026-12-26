@@ -42,6 +42,10 @@ Grant Camera and Microphone access on first launch.
 ./status     # one glance: armed? agent installed? today's journal, audit log, disk
 ```
 
+No Terminal at all? `./install_arm_agent.sh menubar` puts a **🟢/🔴 toggle in the top menu
+bar** — click to arm, click to disarm (Touch ID), one menu for the viewer and live status.
+It is a remote control for the same scripts, so journaling and audit stay identical.
+
 The recorder is built from source on first arm (`swiftc`, part of the setup above) — the scripts
 themselves ship in the zip's `cli/` folder. `./disarm` is the only stop that leaves an audit photo;
 anything else that ends a session (kill, logout, crash) is journaled with its exit code, and every

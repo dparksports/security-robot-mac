@@ -521,7 +521,21 @@ video.addEventListener('loadedmetadata', () => {
       `Open the page by double-clicking it, or serve it with: session_player.py --serve`;
   }
   const first = DATA.events.find(e => ['person', 'movement', 'presence', 'motion', 'saturated', 'trigger'].includes(e.kind));
-  seekWall(first ? first.t - 2 : WIN.start, false);
+  if (first) {
+    seekWall(first.t - 2, false);
+  } else {
+    // An overnight run legitimately starts on hours of near-black; open at
+    // the first daylight instead of a black frame, and say so.
+    const lit = (DATA.segments || []).find(s => !s.g && (s.dark ?? 0) < 0.5);
+    if (lit && (lit.v || 0) > 1 && SEG.length && (SEG[0].dark ?? 0) >= 0.9) {
+      seekWall(lit.ws, false);
+      $('warn').style.display = 'block';
+      $('warn').textContent = `Overnight footage is near-black — showing from first daylight at ` +
+        `${fmtClock(lit.ws)}. Drag left to review the dark hours.`;
+    } else {
+      seekWall(WIN.start, false);
+    }
+  }
 });
 </script>
 </body>
@@ -1071,6 +1085,91 @@ def split_runs(entries, holes, run_gap):
     return runs
 
 
+def journal_sessions(files):
+    """Armed-session windows (session_start → stop) from the days' events.jsonl
+    journals. All days merge into ONE time-ordered stream first — a session
+    that crosses midnight has its stop in the next day's journal. An open
+    session (start without stop yet) comes back with end=None. Days without
+    journals simply contribute nothing."""
+    events, seen = [], set()
+    for f in files:
+        d = os.path.dirname(f)
+        if d in seen:
+            continue
+        seen.add(d)
+        j = os.path.join(d, "events.jsonl")
+        if not os.path.exists(j):
+            continue
+        for line in open(j, encoding="utf-8"):
+            try:
+                e = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            ts, ev = e.get("ts"), e.get("event")
+            if not ts or ev not in ("session_start", "stop"):
+                continue
+            try:
+                t = datetime.fromisoformat(ts)
+            except ValueError:
+                m = re.match(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})", ts)
+                if not m:
+                    continue
+                t = datetime.fromisoformat(m.group(1))   # 3.9 can't parse "-0800"; use local naive
+            events.append((t, ev))
+    events.sort(key=lambda p: p[0])
+    windows = []
+    start = None
+    for t, ev in events:
+        if ev == "session_start":
+            if start is None:
+                start = t
+        elif start is not None:
+            if t >= start:
+                windows.append((start, t))
+            start = None
+    if start is not None:
+        windows.append((start, None))
+    windows.sort(key=lambda w: w[0])
+    return windows
+
+
+def _pair_holes(entries):
+    """Gaps between consecutive entries inside one group (same semantics as
+    split_runs' holes: seconds from the previous end to the next start)."""
+    holes = []
+    for prev, nxt in zip(entries, entries[1:]):
+        holes.append((nxt["start"] - (prev["start"] + timedelta(seconds=prev["wall"]))).total_seconds())
+    return holes
+
+
+def split_runs_by_journal(entries, windows):
+    """One armed period = one run (the journal knows session boundaries the
+    file-gap heuristic can't see — a re-arm 8 s after the previous session's
+    last segment used to merge into a 10-hour mega-player). Entries outside
+    every window fall back to gap-splitting among themselves."""
+    buckets, loose = [], []
+    for e in entries:
+        s = e["start"]
+        candidates = [(abs((a - s).total_seconds()), a, b) for a, b in windows
+                      if a - timedelta(seconds=90) <= s and (b is None or s <= b + timedelta(seconds=90))]
+        if not candidates:
+            loose.append(e)
+            continue
+        candidates.sort(key=lambda c: c[0])
+        hit = (candidates[0][1], candidates[0][2])
+        if not buckets or buckets[-1][0] != hit:
+            buckets.append([hit, []])
+        buckets[-1][1].append(e)
+    runs = []
+    for (a, b), group in buckets:
+        group.sort(key=lambda e: e["start"])
+        runs.append((group, _pair_holes(group)))
+    if loose:
+        runs.extend(split_runs(loose, _pair_holes(loose), DEFAULT_RUN_GAP))
+    runs.sort(key=lambda r: r[0][0]["start"])
+    return runs
+
+
 def build_run(ffmpeg, ffprobe, entries, holes, run_dir, args, source="recorder", app=None):
     """One run: its video (reused when its recordings are unchanged), its timeline and
     its page. Returns (the page's path, a summary for the viewer)."""
@@ -1178,6 +1277,8 @@ def build_run(ffmpeg, ffprobe, entries, holes, run_dir, args, source="recorder",
     info = {"folder": os.path.basename(run_dir),
             "start": epoch(window[0]), "end": epoch(window[1]),
             "recorded": recorded, "recordings": len(entries),
+            "video": video_name,
+            "video_ok": os.path.exists(video_path) and float(ffprobe_json(ffprobe, video_path, "-show_format").get("format", {}).get("duration") or 0) > 0,
             "gaps": sum(1 for segment in timeline if segment["g"]),
             "gap_seconds": sum(segment["d"] for segment in timeline if segment["g"]),
             "events": len(events),
@@ -1317,7 +1418,9 @@ function runCard(run) {
   const gaps = run.gaps ? ` · <b style="color:var(--danger)">${run.gaps} gap${run.gaps === 1 ? '' : 's'} (${fmtDur(run.gap_seconds)})</b>` : '';
   const del = SERVED ? `<button class="del" onclick="deleteRun('${run.folder}', ${run.size})">Delete…</button>` : '';
   const app = run.source === 'app';
-  const badge = app
+  const badge = run.video_ok === false
+    ? `<div class="stat" style="color:#fbbf24">⏳ video is being rebuilt — open the player in a few minutes</div>`
+    : app
     ? `<div class="stat" style="color:#fbbf24">🔒 armed session of the SecurityRobotMac app${run.mode === 'events' ? ' — event clips, camera on only at triggers' : run.mode === 'continuous' ? ' — continuous recording' : ''}</div>`
     : '';
   const unsigned = run.unsigned
@@ -1411,8 +1514,14 @@ def consolidate(args, ffmpeg, ffprobe, out_dir, days=None):
     print("=" * 50)
     runs = []                      # (entries, holes, folder name, armed-session dict or None)
     entries, holes = index_recordings(ffprobe, files, args.gap_threshold) if files else ([], [])
-    for run_entries, run_holes in split_runs(entries, holes, args.run_gap):
-        runs.append((run_entries, run_holes, run_entries[0]["start"].strftime("%Y-%m-%d_%H-%M-%S"), None))
+    windows = journal_sessions(files) if files else []
+    if windows:
+        for run_entries, run_holes in split_runs_by_journal(entries, windows):
+            runs.append((run_entries, run_holes, run_entries[0]["start"].strftime("%Y-%m-%d_%H-%M-%S"), None))
+        print(f"   {len(entries)} recordings in {len(runs)} armed session(s) (journal boundaries)")
+    else:
+        for run_entries, run_holes in split_runs(entries, holes, args.run_gap):
+            runs.append((run_entries, run_holes, run_entries[0]["start"].strftime("%Y-%m-%d_%H-%M-%S"), None))
     if files:
         print(f"   {len(entries)} recordings in {len(runs)} run(s)")
     if app_root:
