@@ -24,6 +24,20 @@ printf 'rev:%s built:%s\n' "$REV" "$(date '+%Y-%m-%d %H:%M:%S')" > version.txt
 
 # Compile in two steps: the macOS 27 linker rejects the old one-shot
 # `swiftc -Xlinker -sectcreate` plist embedding (ld: unknown file type), so
+# Help mode: print usage and exit WITHOUT entering the restart loop — the
+# loop would otherwise relaunch the recorder forever after its exit(0)
+# (found by the v2026.12.26.4 installer's compile check hanging).
+case " $* " in
+  *" --help "*|*" -h "*)
+    swiftc -emit-object "$SWIFT_SCRIPT" -o "${BINARY}.o"
+    clang "${BINARY}.o" -o "$BINARY" \
+      -Wl,-sectcreate,__TEXT,__info_plist,"$INFO_PLIST"
+    rm -f "${BINARY}.o"
+    ./"$BINARY" --help
+    exit 0
+    ;;
+esac
+
 # emit the object with swiftc, then let clang link and embed the Info.plist
 # (camera/mic permission prompts identify the recorder by it).
 echo "[$(date '+%F %T')] --- Compiling $SWIFT_SCRIPT (build: rev ${REV%% *}) ---"

@@ -51,8 +51,13 @@ else
 fi
 
 say "compiling the recorders (first build takes ~30 s)"
-./run_timelapse.sh --help >/dev/null 2>&1 && echo "ok: timelapse builds" \
-    || echo "⚠️  timelapse build failed — see the message above."
+# Direct two-step build — never ./run_timelapse.sh --help here: the launcher's
+# restart loop doesn't exit after --help and would hang this installer.
+swiftc -emit-object timelapse.swift -o .itl.o \
+  && clang .itl.o -o timelapse -Wl,-sectcreate,__TEXT,__info_plist,Info.plist \
+  && rm -f .itl.o \
+  && echo "ok: timelapse builds" \
+  || echo "⚠️  timelapse build failed — see the message above."
 swiftc security_auth.swift -o security_auth 2>/dev/null && echo "ok: security_auth (Touch ID disarm)" \
     || echo "⚠️  security_auth build failed — ./disarm needs it."
 
