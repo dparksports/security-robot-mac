@@ -5,6 +5,12 @@
 set -u
 cd "$(dirname "$0")"
 xattr -cr . 2>/dev/null    # strip the download quarantine so the scripts it runs aren't blocked
+# The zip keeps the Terminal toolkit in cli/ — when this installer sits at the
+# zip root next to the app, step into cli/ so every relative path works.
+if [ ! -e ./install_arm_agent.sh ] && [ -e ./cli/install_arm_agent.sh ]; then
+    cd cli
+    xattr -cr . 2>/dev/null
+fi
 
 say() { echo; echo "── $1 ──────────────────────────────"; }
 
@@ -18,12 +24,21 @@ if ! xcode-select -p >/dev/null 2>&1; then
 fi
 echo "ok: $(xcode-select -p)"
 
-say "checking ffmpeg"
+say "checking ffmpeg (the review viewer needs it — ./arm records without it)"
 if command -v ffmpeg >/dev/null 2>&1 || [ -x ./ffmpeg ]; then
     echo "ok"
+elif [ -f ./ffmpeg-mac.zip ]; then
+    ./install_ffmpeg.sh || echo "⚠️  ffmpeg install failed — ./arm can still record."
 else
-    echo "installing (install_ffmpeg.sh)…"
-    ./install_ffmpeg.sh || echo "⚠️  ffmpeg install failed — the viewer needs it; ./arm can still record."
+    echo "not bundled in this download."
+    if command -v brew >/dev/null 2>&1; then
+        read -p "install via Homebrew now? [y/N] " f
+        if [ "${f:-N}" = "y" ] || [ "${f:-N}" = "Y" ]; then
+            brew install ffmpeg && echo "ok" || echo "⚠️  brew install failed — run it later; ./arm can still record."
+        fi
+    else
+        echo "  later: brew install ffmpeg   — or copy ffmpeg-mac.zip from the repository here and run ./install_ffmpeg.sh"
+    fi
 fi
 
 say "setting up the python environment (review suite)"
