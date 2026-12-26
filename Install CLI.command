@@ -4,6 +4,7 @@
 # needs, then offers the always-on armed agent. You only run it once.
 set -u
 cd "$(dirname "$0")"
+xattr -cr . 2>/dev/null    # strip the download quarantine so the scripts it runs aren't blocked
 
 say() { echo; echo "── $1 ──────────────────────────────"; }
 

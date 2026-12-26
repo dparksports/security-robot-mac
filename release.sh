@@ -73,6 +73,12 @@ if ./SecurityRobotMac/build_app.sh; then
     for f in "${CLI_FILES[@]}"; do cp "$f" "${STAGE}/cli/" 2>/dev/null || echo "WARN: cli file missing: $f"; done
     cp -R templates "${STAGE}/cli/templates" 2>/dev/null || true
     cp "Install CLI.command" "${STAGE}/" 2>/dev/null || echo "WARN: Install CLI.command missing"
+    # Scripts must carry their exec bit into the zip — a 644 .command gives
+    # downloaders "permission denied" (the v2026.12.26.2 packaging bug).
+    chmod +x "${STAGE}/cli/"* "${STAGE}/Install CLI.command" 2>/dev/null
+    for f in "Install CLI.command" cli/arm cli/disarm cli/status; do
+        [ -e "${STAGE}/${f}" ] && [ -x "${STAGE}/${f}" ] || { echo "FAIL: staged ${f} is not executable — aborting packaging"; exit 1; }
+    done
     (cd "${STAGE}" \
         && zip -qry "robot-mac-gui-${TAG}-macos-arm64.zip" SecurityRobotMac.app "Install Security Robot.command" "Install CLI.command" cli \
         && shasum -a 256 "robot-mac-gui-${TAG}-macos-arm64.zip" > SHA256SUMS.txt)

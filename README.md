@@ -33,8 +33,9 @@ Grant Camera and Microphone access on first launch.
 **Two ways to run — one download.** The release zip carries both doors:
 
 1. **GUI app** — `Install Security Robot.command` (PIN-gated alarm, IR night capture, tamper chain).
-2. **Terminal agent** — double-click **`Install CLI.command`** once (checks the Swift compiler,
-   installs ffmpeg, sets up the review venv, offers the always-on agent). Then, from that folder:
+2. **Terminal agent** — run the installer once from the unzipped folder:
+   `bash "Install CLI.command"` (checks the Swift compiler, installs ffmpeg, sets up the
+   review venv, offers the always-on agent and the menu-bar toggle). Then, from that folder:
 
 ```bash
 ./arm        # 🟢 start recording — camera-verified before it claims success
