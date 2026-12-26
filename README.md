@@ -7,7 +7,7 @@ Get instant alerts with a photo when motion, a person, or a loud sound is detect
 **No extra hardware. No monthly fees. No cloud uploads.** Everything stays on your Mac.
 
 <p align="center">
-  <img src="docs/infographic-overview.svg" alt="Turn Your Mac Into a Smart Security Camera: motion, person & sound alerts, 4-digit PIN lock & unlock, and fast footage viewer" width="840">
+  <img src="docs/infographic-overview.png" alt="Turn Your Mac Into a Smart Security Camera: motion, person & sound alerts, 4-digit PIN lock & unlock, and fast footage viewer" width="840">
 </p>
 
 ---
@@ -22,7 +22,7 @@ Get instant alerts with a photo when motion, a person, or a loud sound is detect
 - **Screen Sleeps to Save Battery** — Your Mac's display turns off while armed so it blends into the room and runs **20–30+ hours on battery** (or indefinitely plugged in). When disarmed, the camera and microphone are **100% off**.
 
 <p align="center">
-  <img src="docs/infographic-how-it-works.svg" alt="How It Works: 1. Place and Arm, 2. Watch and Listen, 3. PIN and Instant Alert, 4. View Fast" width="840">
+  <img src="docs/infographic-how-it-works.png" alt="How It Works: 4 Simple Steps" width="840">
 </p>
 
 ---
@@ -90,7 +90,7 @@ When the camera is **Armed** and detects a person, motion, or loud sound:
 You shouldn't have to watch 8 hours of an empty room to check if anything happened. Security Robot gives you two fast ways to review footage:
 
 <p align="center">
-  <img src="docs/infographic-viewer.svg" alt="Fast Security Footage Viewer timeline with clickable event pins and three recording modes" width="840">
+  <img src="docs/infographic-viewer.png" alt="Fast Security Footage Viewer timeline with clickable event pins and three recording modes" width="840">
 </p>
 
 ### Option A: Built-In Recordings Tab (Inside the App)
@@ -184,7 +184,7 @@ For developers, power users, or anyone who wants to run Security Robot from Term
 The CLI `timelapse_security` mode keeps the camera **completely off** (~0.3 W) and listens continuously with the microphone. Whenever sound crosses your threshold, the camera wakes up for 60 seconds, records video + audio, and powers back off.
 
 <p align="center">
-  <img src="docs/infographic-pipeline.svg" alt="Security mode pipeline: continuous hourly audio chunks and sound-triggered video clips" width="840">
+  <img src="docs/infographic-pipeline.png" alt="Security mode pipeline: continuous hourly audio chunks and sound-triggered video clips" width="840">
 </p>
 
 ```bash
