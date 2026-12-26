@@ -12,7 +12,21 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 
 DESC="${1:-}"
 if [ -z "$DESC" ]; then
-    echo "usage: ./release.sh \"what this release does\" [notes.md]" >&2
+    echo "usage: ./release.sh "short title" [notes.md]" >&2
+    exit 1
+fi
+# The release TITLE is a few words — it names the page, the tag, and the
+# commit subject. Long explanations belong in a notes file: it becomes the
+# release body and the commit message body, not the title.
+if [ ${#DESC} -gt 72 ] || [[ "$DESC" == *". "* ]] || [[ "$DESC" == *"; "* ]]; then
+    cat >&2 <<'EOF'
+❌ keep the release title short — a few words, no sentences:
+
+     ./release.sh "Menu-bar arm/disarm toggle" release-notes.md
+
+Put the detail in a markdown notes file; it becomes the release body and the
+commit message body.
+EOF
     exit 1
 fi
 NOTES_FILE="${2:-}"
@@ -42,7 +56,11 @@ sed -i '' "s/MARKETING_VERSION = [0-9.]*;/MARKETING_VERSION = ${VERSION};/g" \
 # 3. Commit pending work (implementation + the version stamp) if any.
 git add -A
 if ! git diff --cached --quiet; then
-    git commit -m "Release ${VERSION}: ${DESC}"
+    if [ -n "$NOTES_FILE" ] && [ -f "$NOTES_FILE" ]; then
+        git commit -m "Release ${VERSION}: ${DESC}" -m "$(cat "$NOTES_FILE")"
+    else
+        git commit -m "Release ${VERSION}: ${DESC}"
+    fi
 fi
 
 # 4. Push, integrating remote work first if someone else moved main.
