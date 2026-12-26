@@ -2,9 +2,9 @@
 
 **Turn any Mac into a private, smart security camera for your dorm, apartment, house, or office.**
 
-Get instant alerts with a photo when motion, a person, or a loud sound is detected — protected by a 4-digit PIN lock and a fast footage viewer that lets you review hours of video in seconds.
+Get instant alerts with a photo when motion, a person, or a loud sound is detected — unlock with your **4-digit PIN or Touch ID (fingerprint)**, and review hours of video in seconds with the fast footage viewer.
 
-**No extra hardware. No monthly fees. No cloud uploads.** Everything stays on your Mac.
+**Works with your built-in Mac camera — or plug in any USB webcam for a Mac mini or Mac Studio.** No extra hubs, no monthly fees, no cloud uploads. Everything stays on your Mac.
 
 <p align="center">
   <img src="docs/infographic-overview.png" alt="Turn Your Mac Into a Smart Security Camera: motion, person & sound alerts, 4-digit PIN lock & unlock, and fast footage viewer" width="840">
@@ -14,10 +14,10 @@ Get instant alerts with a photo when motion, a person, or a loud sound is detect
 
 ## Why Use Security Robot?
 
-- **Built for Everyday Spaces** — Point your MacBook, iMac, or Mac mini at your dorm door, apartment entryway, living room, nursery, or office desk.
+- **Built for Everyday Spaces & Any Mac** — Point your MacBook or iMac at your dorm door, apartment entryway, living room, nursery, or office desk. On a **Mac mini or Mac Studio** (which don't have a built-in camera), just plug in any standard **USB webcam**.
 - **Detects People, Motion & Sound** — Knows the difference between a person walking in, general movement, and a loud noise.
 - **Instant Alerts (Mac + Phone)** — When armed, any trigger starts a short countdown for you to enter your PIN. If no PIN is entered, you get a notification with a **snapshot photo** of the room — on your Mac and optionally on your phone while you're away.
-- **4-Digit PIN Lock & Unlock** — Only your PIN can disarm the camera or silence an alarm. Every clip is locked with Apple's hardware tamper protection.
+- **PIN Code & Touch ID Lock / Unlock** — Disarm the Mac app with your **4-digit PIN**, or use **Touch ID (fingerprint)** via the 🟢/🔴 menu-bar toggle (`Install CLI.command` / `./disarm`). Every clip is locked with Apple's hardware tamper protection.
 - **Fast Security Footage Viewer** — Never scrub through hours of empty video again. Jump straight to motion, person, or sound pins on one clean timeline.
 - **Screen Sleeps to Save Battery** — Your Mac's display turns off while armed so it blends into the room and runs **20–30+ hours on battery** (or indefinitely plugged in). When disarmed, the camera and microphone are **100% off**.
 
@@ -49,14 +49,12 @@ open SecurityRobotMac.app
 
 </details>
 
-### 2. Set Your Personal 4-Digit PIN
-The app starts with a temporary factory PIN (**`1234`**). You'll see a yellow reminder at the top of the **Status** screen — click **Change passcode…** right away to set your own 4-digit PIN.
+### 2. Set Your Personal 4-Digit PIN (or Use Touch ID)
+- **In the Mac App (`SecurityRobotMac`)**: The app starts with a temporary factory PIN (**`1234`**). You'll see a yellow reminder at the top of the **Status** screen — click **Change passcode…** right away to set your own 4-digit PIN. Entering 4 digits submits automatically, and your PIN is stored securely on your Mac.
+- **Prefer Touch ID (Fingerprint)?** Run **`Install CLI.command`** from the unzipped folder to add the **🟢/🔴 menu-bar toggle** (or use `./arm` and `./disarm` in Terminal). Disarming asks for **Touch ID** — no password needed — and saves an audit photo of the room. If someone fails or cancels Touch ID, it keeps recording and sends a photo alert to your phone.
 
-- Your PIN is stored securely on your Mac (never sent anywhere).
-- Entering 4 digits submits automatically — no need to press Return.
-
-### 3. Arm Your Mac & Walk Out
-1. Angle your Mac toward the door, hallway, or room you want to watch.
+### 3. Position Your Camera, Arm & Walk Out
+1. Angle your MacBook/iMac toward the door or room — or if you're on a **Mac mini or Mac Studio**, plug in a **USB webcam** (macOS picks it up automatically).
 2. Click **ARM**. A **5-second countdown** gives you time to step out of view (or click Cancel if you change your mind).
 3. Leave your Mac plugged in, or let the screen go to sleep on battery — monitoring keeps running even with the display off.
 
