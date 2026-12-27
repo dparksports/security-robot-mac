@@ -2,7 +2,10 @@
 # Disarm the armed recording — gated by Touch ID (no password).
 #   success: an audit photo of the room is taken, then recording stops cleanly
 #   denied:  an audit photo is taken, a push goes out, recording CONTINUES
-cd "$(dirname "${BASH_SOURCE[0]}")"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$SCRIPT_DIR"
+[ "$(basename "$SCRIPT_DIR")" = "cli" ] && [ -d "$SCRIPT_DIR/src" ] && ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+cd "$ROOT" || exit 1
 
 # One line per disarm attempt into ~/.securityrobot/audit.log — success or
 # denied, with the method. The recorder's events.jsonl holds the recorder
@@ -33,6 +36,19 @@ notify() {
 
 if [ "$AUTH" -eq 0 ]; then
   LABEL="com.securityrobot.armed"
+  # Supervisor mode: flip the state file; the supervisor stops the
+  # recorder within one tick (TERM -> clean finalize).
+  if ! launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1 \
+     && launchctl print "gui/$(id -u)/com.securityrobot.menubar" >/dev/null 2>&1; then
+    printf 'disarmed %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" > "$HOME/.securityrobot/armed"
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      sleep 1
+      pgrep -x timelapse >/dev/null 2>&1 || break
+    done
+    pgrep -x timelapse >/dev/null 2>&1 \
+      && echo "ℹ️  the recorder is still finalizing — it stops on its own." || true
+    audit "disarmed method=supervisor"
+  fi
   if launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1; then
     launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true    # TERM → clean finalize
     echo "🔒 Disarmed (Touch ID). Recording stopped; the current file is finalized."

@@ -847,7 +847,15 @@ print("Remote push: \(SleepSupport.pushURL != nil ? "enabled (~/.securityrobot/p
 
 // Options: --rotation SECONDS, --grace SECONDS (arming grace), and --help.
 var rotationSeconds: TimeInterval = 3600
+// Grace default comes from ~/.securityrobot/settings.json (grace_seconds —
+// editable from the menu-bar's Arming grace submenu); the --grace flag
+// overrides it for a single run. Absent file or key = 30 s.
 var graceSeconds: TimeInterval = 30
+if let settingsData = FileManager.default.contents(atPath: NSHomeDirectory() + "/.securityrobot/settings.json"),
+   let obj = try? JSONSerialization.jsonObject(with: settingsData) as? [String: Any],
+   let secs = (obj["grace_seconds"] as? NSNumber)?.doubleValue, secs >= 0 {
+    graceSeconds = min(secs, 600)
+}
 var arguments = Array(CommandLine.arguments.dropFirst())
 while let arg = arguments.first {
     arguments.removeFirst()

@@ -1,22 +1,32 @@
 import AppKit
 
-// Security Robot menu-bar toggle — 🟢/🔴 in the top menu bar for people who
-// never want to open a Terminal.
+// Security Robot menu-bar supervisor — 🟢/🔴 in the top menu bar, and the
+// ONE background app behind the whole robot.
 //
-// Design rule: this is a REMOTE CONTROL, not a second brain. Every action
-// shells out to the same ./arm and ./disarm scripts the Terminal uses, so
-// Touch ID, the audit photo, the event journal, sender capture and the
-// post-disarm consolidation keep their single implementation. The icon is
-// state only: 🟢 recording · 🔴 disarmed · 🟡 switching.
+// Design rule: this is the user's remote control AND the supervisor of the
+// robot's working children. The heavy lifting stays in the project scripts
+// and tools (no logic duplicated here):
+//   • Recorder child   → cli/run_timelapse.sh   (spawned while armed)
+//   • Viewer child     → analysis/session_player.py --serve 8766
+//   • Daily build      → analysis/detect.sh --play --retention 14 at 09:00
+//                        (+ catch-up on wake if the Mac slept through it)
+// ./arm and ./disarm flip a state file this app watches — the same scripts
+// keep Touch ID, audit photos and journaling when used from the Terminal.
+//
+// Legacy mode: if the old com.securityrobot.armed LaunchAgent is still
+// installed, recording is managed by launchd and the toggle simply shells
+// out to ./arm / ./disarm as before.
 
+let fm = FileManager.default
+let home = fm.homeDirectoryForCurrentUser.path
+let domDir = home + "/.securityrobot"
+
+// ── roots ────────────────────────────────────────────────────────────────────
 // The binary installs to ~/Applications while the toolkit lives in the
 // project folder — search the known homes for ./arm instead of trusting the
 // binary's own directory.
 let scriptsRoot: String = {
-    let fm = FileManager.default
-    let exe = Bundle.main.executablePath ?? ""
-    var candidates = [(exe as NSString).deletingLastPathComponent]
-    let home = fm.homeDirectoryForCurrentUser.path
+    var candidates = [((Bundle.main.executablePath ?? "") as NSString).deletingLastPathComponent]
     candidates.append(home + "/SecurityRobotMac/cli")   // current layout
     candidates.append(home + "/SecurityRobotMac")       // legacy layout
     for dir in candidates where fm.fileExists(atPath: dir + "/arm")
@@ -25,7 +35,7 @@ let scriptsRoot: String = {
     }
     return candidates[0].isEmpty ? fm.currentDirectoryPath : candidates[0]
 }()
-// night_playback/ and the session logs live at the project root — one level
+// night_playback/, .venv/, analysis/ live at the project root — one level
 // above cli/ in the current layout, same folder in the legacy one.
 let appRoot: String = {
     if scriptsRoot.hasSuffix("/cli") {
@@ -33,7 +43,11 @@ let appRoot: String = {
     }
     return scriptsRoot
 }()
+let legacyAgentInstalled: Bool = {
+    fm.fileExists(atPath: home + "/Library/LaunchAgents/com.securityrobot.armed.plist")
+}()
 
+// ── shell helpers ────────────────────────────────────────────────────────────
 func silent(_ path: String, _ args: [String]) -> Int32 {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: path)
@@ -58,66 +72,320 @@ func capture(_ path: String, _ args: [String]) -> String {
     return String(data: data, encoding: .utf8) ?? ""
 }
 
+func recorderAlive() -> Bool {
+    silent("/usr/bin/pgrep", ["-x", "timelapse"]) == 0
+}
+
+// ── state + settings files ───────────────────────────────────────────────────
+let stateFile = domDir + "/armed"
+let settingsFile = domDir + "/settings.json"
+let lastDailyFile = domDir + "/last_daily"
+
+func desiredArmed() -> Bool {
+    guard let s = try? String(contentsOfFile: stateFile, encoding: .utf8) else { return false }
+    return s.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("armed")
+}
+
+func writeState(_ armed: Bool) {
+    try? fm.createDirectory(atPath: domDir, withIntermediateDirectories: true)
+    let stamp = DateFormatter.ymdHms.string(from: Date())
+    try? "\(armed ? "armed" : "disarmed") \(stamp)\n".write(toFile: stateFile, atomically: true, encoding: .utf8)
+}
+
+func readSettings() -> [String: Any] {
+    guard let data = fm.contents(atPath: settingsFile),
+          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
+    return obj
+}
+
+func writeSetting(_ key: String, _ value: Any) {
+    var settings = readSettings()
+    settings[key] = value
+    try? fm.createDirectory(atPath: domDir, withIntermediateDirectories: true)
+    if let data = try? JSONSerialization.data(withJSONObject: settings, options: [.prettyPrinted, .sortedKeys]) {
+        try? data.write(to: URL(fileURLWithPath: settingsFile))
+    }
+}
+
+func graceSetting() -> Int {
+    (readSettings()["grace_seconds"] as? NSNumber)?.intValue ?? 30
+}
+
+func viewerEnabledSetting() -> Bool {
+    (readSettings()["viewer_enabled"] as? NSNumber)?.boolValue ?? true
+}
+
+extension DateFormatter {
+    static let ymdHms: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return f
+    }()
+}
+
+// ── the supervisor ───────────────────────────────────────────────────────────
+final class Supervisor {
+    private var recorderChild: Process?
+    private var recorderLog: FileHandle?
+    private var recorderLastSpawn = Date.distantPast
+    var viewerChild: Process?
+    private var viewerLastSpawn = Date.distantPast
+    private var dailyBusy = false
+    private(set) var lastDaily: Date?
+
+    init() {
+        if let s = try? String(contentsOfFile: lastDailyFile, encoding: .utf8),
+           let d = DateFormatter.ymdHms.date(from: s.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            lastDaily = d
+        }
+    }
+
+    // The recorder is owned only when the legacy armed agent is absent.
+    var ownsRecorder: Bool { !legacyAgentInstalled }
+
+    func reconcile() {
+        guard ownsRecorder else { return }
+        let want = desiredArmed()
+        let alive = recorderAlive()
+        if want && !alive && Date().timeIntervalSince(recorderLastSpawn) > 15 {
+            spawnRecorder()
+        }
+        if !want && alive {
+            // TERM the launcher; its trap TERMs the recorder, which finalizes.
+            _ = silent("/usr/bin/pkill", ["-TERM", "-f", "run_timelapse.sh"])
+            _ = silent("/usr/bin/pkill", ["-TERM", "-x", "timelapse"])
+        }
+    }
+
+    private func spawnRecorder() {
+        recorderLastSpawn = Date()
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: scriptsRoot + "/run_timelapse.sh")
+        p.currentDirectoryURL = URL(fileURLWithPath: appRoot)
+        try? fm.createDirectory(atPath: appRoot + "/recordings", withIntermediateDirectories: true)
+        let logPath = appRoot + "/armed_session.log"
+        if !fm.fileExists(atPath: logPath) {
+            fm.createFile(atPath: logPath, contents: nil)
+        }
+        recorderLog?.closeFile()
+        recorderLog = FileHandle(forWritingAtPath: logPath)
+        p.standardOutput = recorderLog
+        p.standardError = recorderLog
+        do {
+            try p.run()
+            recorderChild = p
+        } catch {
+            recorderChild = nil
+        }
+    }
+
+    // Viewer child
+    func reconcileViewer() {
+        guard viewerEnabledSetting() else { return }
+        if viewerChild == nil || !viewerChild!.isRunning {
+            guard Date().timeIntervalSince(viewerLastSpawn) > 10 else { return }
+            viewerLastSpawn = Date()
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: appRoot + "/.venv/bin/python")
+            p.arguments = [appRoot + "/analysis/session_player.py", "--serve", "8766"]
+            p.currentDirectoryURL = URL(fileURLWithPath: appRoot)
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            do {
+                try p.run()
+                viewerChild = p
+            } catch {
+                viewerChild = nil
+            }
+        }
+    }
+
+    func viewerChildRunning() -> Bool {
+        viewerChild?.isRunning ?? false
+    }
+
+    // Daily build at 09:00 local (or forced from the menu).
+    func runDailyIfDue(force: Bool = false) {
+        if dailyBusy && !force { return }
+        let now = Date()
+        let last = lastDaily ?? .distantPast
+        let todayNine = Calendar.current.startOfDay(for: now).addingTimeInterval(9 * 3600)
+        let due = force || (now >= todayNine && last < todayNine)
+        guard due else { return }
+        dailyBusy = true
+        DispatchQueue.global().async { [weak self] in
+            guard let self = self else { return }
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/bin/bash")
+            p.arguments = [appRoot + "/analysis/detect.sh", "--play", "--retention", "14"]
+            p.currentDirectoryURL = URL(fileURLWithPath: appRoot)
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            try? p.run()
+            p.waitUntilExit()
+            let stamp = DateFormatter.ymdHms.string(from: Date())
+            try? "\(stamp)\n".write(toFile: lastDailyFile, atomically: true, encoding: .utf8)
+            self.lastDaily = Date()
+            self.dailyBusy = false
+        }
+    }
+}
+
+// ── app delegate / menu ──────────────────────────────────────────────────────
 final class Delegate: NSObject, NSApplicationDelegate {
+    let supervisor = Supervisor()
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     let menu = NSMenu()
     var busy = false
     var lineItem: NSMenuItem!
+    var viewerLine: NSMenuItem!
     var toggleItem: NSMenuItem!
+    var viewerToggleItem: NSMenuItem!
+    var rebuildItem: NSMenuItem!
+    var graceItems: [NSMenuItem] = []
+    let graceChoices: [(String, Int)] = [("Off (record at once)", 0), ("15 s", 15), ("30 s", 30),
+                                         ("60 s", 60), ("2 min", 120), ("5 min", 300)]
+    private var viewerCheckAt = Date.distantPast
+    private var viewerCheckUp = false
 
     func applicationDidFinishLaunching(_ note: Notification) {
         menu.autoenablesItems = false
         lineItem = NSMenuItem(title: "Checking…", action: nil, keyEquivalent: "")
         toggleItem = NSMenuItem(title: "Arm", action: #selector(toggle), keyEquivalent: "")
         toggleItem.target = self
+        viewerLine = NSMenuItem(title: "Viewer — …", action: nil, keyEquivalent: "")
+        viewerToggleItem = NSMenuItem(title: "Viewer: on/off", action: #selector(toggleViewer), keyEquivalent: "")
+        viewerToggleItem.target = self
+        rebuildItem = NSMenuItem(title: "Rebuild sessions now", action: #selector(rebuildNow), keyEquivalent: "")
+        rebuildItem.target = self
+        let graceHeader = NSMenuItem(title: "Arming grace (applies next arm)", action: nil, keyEquivalent: "")
+        graceHeader.isEnabled = false
+        var items: [NSMenuItem] = [lineItem, NSMenuItem.separator(), toggleItem, NSMenuItem.separator(),
+                                   viewerLine, viewerToggleItem, rebuildItem, NSMenuItem.separator(), graceHeader]
+        for (label, seconds) in graceChoices {
+            let mi = NSMenuItem(title: label, action: #selector(setGrace(_:)), keyEquivalent: "")
+            mi.target = self
+            mi.representedObject = seconds
+            graceItems.append(mi)
+            items.append(mi)
+        }
         let open = NSMenuItem(title: "Open viewer", action: #selector(openViewer), keyEquivalent: "")
         open.target = self
         let status = NSMenuItem(title: "Status…", action: #selector(showStatus), keyEquivalent: "")
         status.target = self
-        let quit = NSMenuItem(title: "Quit menu-bar control", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        menu.items = [lineItem, NSMenuItem.separator(), toggleItem,
-                      open, status, NSMenuItem.separator(), quit]
+        let quit = NSMenuItem(title: "Quit (stops supervision)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        items += [NSMenuItem.separator(), open, status, NSMenuItem.separator(), quit]
+        menu.items = items
         item.menu = menu
         item.button?.font = NSFont.systemFont(ofSize: 15)
-        Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { _ in self.refresh() }
-        refresh()
+
+        // Supervisor tick: reconcile recorder/viewer + daily due-check.
+        Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in
+            self.supervisor.reconcile()
+            self.supervisor.reconcileViewer()
+            self.supervisor.runDailyIfDue()
+            self.refreshMenu()
+        }
+        // Catch-up when the Mac wakes from sleep.
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { _ in
+            self.supervisor.runDailyIfDue()
+            self.supervisor.reconcile()
+            self.refreshMenu()
+        }
+        refreshMenu()
     }
 
     func armed() -> Bool {
-        silent("/usr/bin/pgrep", ["-x", "timelapse"]) == 0
+        if supervisor.ownsRecorder {
+            // owned: the state file is the truth (the child may be mid-spawn)
+            return desiredArmed() && (recorderAlive() || busy)
+        }
+        return recorderAlive()
     }
 
-    func refresh() {
-        DispatchQueue.main.async {
-            let armed = self.armed()
-            self.item.button?.title = self.busy ? "🟡" : (armed ? "🟢" : "🔴")
-            self.lineItem.title = armed
-                ? "Recording — armed"
-                : "Not recording — disarmed"
-            self.toggleItem.title = armed ? "🔴 Disarm (Touch ID)" : "🟢 Arm"
-            self.toggleItem.isEnabled = !self.busy
-            self.menu.update()
+    // The port check spawns curl — cache it so the 2 s tick stays cheap.
+    func viewerUp() -> Bool {
+        if Date().timeIntervalSince(viewerCheckAt) < 15 {
+            return viewerCheckUp
         }
+        viewerCheckAt = Date()
+        viewerCheckUp = silent("/usr/bin/curl", ["-s", "-m", "1", "-o", "/dev/null",
+                                                 "http://127.0.0.1:8766/"]) == 0
+        return viewerCheckUp
+    }
+
+    func refreshMenu() {
+        let armed = self.armed()
+        let up = viewerUp()
+        item.button?.title = busy ? "🟡" : (armed ? "🟢" : "🔴")
+        lineItem.title = armed ? "Recording — armed" : "Not recording — disarmed"
+        lineItem.isEnabled = false
+        toggleItem.title = armed ? "🔴 Disarm (Touch ID)" : "🟢 Arm"
+        toggleItem.isEnabled = !busy
+        viewerLine.title = up ? "Viewer — serving at :8766"
+                              : (viewerEnabledSetting() ? "Viewer — starting…" : "Viewer — off")
+        viewerToggleItem.title = viewerEnabledSetting() ? "Viewer: turn off" : "Viewer: turn on"
+        let grace = graceSetting()
+        for mi in graceItems {
+            let secs = mi.representedObject as? Int ?? -1
+            mi.state = secs == grace ? .on : .off
+        }
+        menu.update()
     }
 
     @objc func toggle() {
         let wasArmed = armed()
         busy = true
-        refresh()
-        DispatchQueue.global().async {
-            _ = silent(scriptsRoot + "/" + (wasArmed ? "disarm" : "arm"), [])
+        refreshMenu()
+        DispatchQueue.global().async { [weak self] in
+            guard let self = self else { return }
+            if self.supervisor.ownsRecorder {
+                // supervisor mode: flip the state file; the reconcile loop
+                // spawns or stops the recorder within one tick
+                writeState(!wasArmed)
+                if wasArmed {
+                    let deadline = Date().addingTimeInterval(20)
+                    while recorderAlive() && Date() < deadline {
+                        Thread.sleep(forTimeInterval: 1)
+                    }
+                } else {
+                    Thread.sleep(forTimeInterval: 3)   // give the spawner a tick
+                }
+            } else {
+                _ = silent(self.scriptsRootLegacy + "/" + (wasArmed ? "disarm" : "arm"), [])
+            }
             DispatchQueue.main.async {
                 self.busy = false
-                self.refresh()
+                self.refreshMenu()
             }
         }
     }
 
+    // In legacy mode scriptsRoot points at the toolkit already; kept as a
+    // separate name so the async block reads clearly.
+    private var scriptsRootLegacy: String { scriptsRoot }
+
+    @objc func toggleViewer() {
+        let enabling = !viewerEnabledSetting()
+        writeSetting("viewer_enabled", enabling)
+        if !enabling { supervisor.viewerChild?.terminate() }
+        refreshMenu()
+    }
+
+    @objc func rebuildNow() {
+        supervisor.runDailyIfDue(force: true)
+    }
+
+    @objc func setGrace(_ sender: NSMenuItem) {
+        guard let secs = sender.representedObject as? Int else { return }
+        writeSetting("grace_seconds", secs)
+        refreshMenu()
+    }
+
     @objc func openViewer() {
-        // Prefer the always-on view server; fall back to the file itself.
-        let up = silent("/usr/bin/curl", ["-s", "-m", "1", "-o", "/dev/null",
-                                          "http://127.0.0.1:8766/"]) == 0
-        if up {
+        if viewerUp() {
             NSWorkspace.shared.open(URL(string: "http://127.0.0.1:8766/")!)
         } else {
             NSWorkspace.shared.open(URL(fileURLWithPath: appRoot + "/night_playback/index.html"))
@@ -125,11 +393,17 @@ final class Delegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func showStatus() {
-        let text = capture(scriptsRoot + "/status", [])
+        var text = capture(scriptsRoot + "/status", [])
+        text += "\nsupervisor : owns recorder = \(supervisor.ownsRecorder ? "yes" : "no (legacy launchd)")"
+        text += "\nviewer     : \(viewerUp() ? "serving :8766" : (viewerEnabledSetting() ? "starting/stopped" : "off"))"
+        if let d = supervisor.lastDaily {
+            text += "\nlast daily : " + DateFormatter.ymdHms.string(from: d)
+        }
+        text += "\ngrace      : \(graceSetting()) s"
         let alert = NSAlert()
         alert.messageText = "Security Robot — status"
         alert.alertStyle = .informational
-        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 520, height: 320))
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 560, height: 340))
         let tv = NSTextView(frame: scroll.bounds)
         tv.isEditable = false
         tv.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)

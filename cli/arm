@@ -4,7 +4,10 @@
 #   otherwise         → starts it, then verifies the camera actually streams
 #                         before claiming success. Without the agent installed,
 #                         arm by hand: open Arm.command, or ./run_timelapse.sh.
-cd "$(dirname "${BASH_SOURCE[0]}")"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$SCRIPT_DIR"
+[ "$(basename "$SCRIPT_DIR")" = "cli" ] && [ -d "$SCRIPT_DIR/src" ] && ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+cd "$ROOT" || exit 1
 LABEL="com.securityrobot.armed"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 LOG="$PWD/armed_session.log"
@@ -22,6 +25,27 @@ audit() {
 if pgrep -x timelapse >/dev/null 2>&1; then
   echo "🟢 Already armed — recording is running (pid $(pgrep -x timelapse | head -1)). Nothing changed."
   audit "already_armed pid=$(pgrep -x timelapse | head -1)"
+  exit 0
+fi
+
+# Supervisor mode: the menu-bar supervisor owns recording — flipping the
+# state file is the request; it spawns the recorder within one tick.
+if launchctl print "gui/$(id -u)/com.securityrobot.menubar" >/dev/null 2>&1 \
+   && ! launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1; then
+  mkdir -p "$HOME/.securityrobot"
+  printf 'armed %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" > "$HOME/.securityrobot/armed"
+  echo "🟢 Arm requested — the supervisor is starting the recorder (the grace period applies before capture)."
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+    sleep 2
+    pgrep -x timelapse >/dev/null 2>&1 && break
+  done
+  if pgrep -x timelapse >/dev/null 2>&1; then
+    echo "🟢 Armed — recording (pid $(pgrep -x timelapse | head -1)); files land in recordings/<day>/."
+    audit "armed method=supervisor pid=$(pgrep -x timelapse | head -1)"
+    exit 0
+  fi
+  echo "ℹ️  still starting (compile + grace take a moment) — check ./status"
+  audit "armed method=supervisor unverified"
   exit 0
 fi
 

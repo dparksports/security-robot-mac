@@ -40,5 +40,13 @@ if [ -d "$D" ]; then
   printf '  today    : %s of footage in recordings/%s\n' "$(du -sh "$D" 2>/dev/null | cut -f1)" "$TODAY"
 fi
 printf '  disk     : %s free\n' "$(df -H / | awk 'NR==2 {print $4}')"
+if launchctl print "gui/$(id -u)/com.securityrobot.menubar" >/dev/null 2>&1; then
+  V=$(curl -s -o /dev/null -m 1 -w "%{http_code}" http://127.0.0.1:8766/ 2>/dev/null)
+  echo "  supervisor: menu app running  ·  viewer: $([ "$V" = 200 ] && echo serving :8766 || echo starting/off)"
+  S="$HOME/.securityrobot/settings.json"
+  [ -f "$S" ] && echo "  settings  : $S"
+else
+  echo "  supervisor: not installed (menu-bar toggle: cli/install_arm_agent.sh menubar)"
+fi
 echo "────────────────────────────────────────────────────"
 echo "  arm: ./arm    disarm: ./disarm    viewer: night_playback/index.html"

@@ -41,7 +41,8 @@ case "${1:-}" in
   arm)       ACTION="arm" ;;
   uninstall) ACTION="uninstall" ;;
   menubar)   ACTION="menubar" ;;
-  *) echo "usage: $0 [--print|disarm|arm|uninstall|menubar]"; exit 1 ;;
+  all)       ACTION="all" ;;
+  *) echo "usage: $0 [--print|disarm|arm|uninstall|menubar|all]"; exit 1 ;;
 esac
 
 PY="$ROOT/.venv/bin/python"
@@ -101,6 +102,57 @@ case "$ACTION" in
           "$HOME/Applications/SecurityRobotMenuBar"
     echo "🗑  removed $LABEL — no auto-arm; recording is started by hand: ./run_timelapse.sh"
     audit "uninstalled"
+    ;;
+  all)
+    # ONE background app: install the supervisor and retire the three
+    # LaunchAgents it replaces (armed recorder, daily view job, view server).
+    MENU_SRC="$SCRIPT_DIR/src/menu_bar.swift"
+    [ -f "$MENU_SRC" ] || MENU_SRC="$SCRIPT_DIR/menu_bar.swift"
+    swiftc -emit-object "$MENU_SRC" -o "${ROOT}/.mb.o"
+    clang "${ROOT}/.mb.o" -o "${ROOT}/SecurityRobotMenuBar" \
+      -Wl,-sectcreate,__TEXT,__info_plist,"${SCRIPT_DIR}/Info-menu.plist"
+    rm -f "${ROOT}/.mb.o"
+    [ -x "${ROOT}/SecurityRobotMenuBar" ] || { echo "❌ supervisor build failed — legacy agents left in place"; exit 1; }
+    mkdir -p "$HOME/Applications"
+    cp -f "${ROOT}/SecurityRobotMenuBar" "$HOME/Applications/SecurityRobotMenuBar"
+    MP="$HOME/Library/LaunchAgents/com.securityrobot.menubar.plist"
+    cat > "$MP" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>com.securityrobot.menubar</string>
+    <key>ProgramArguments</key><array>
+        <string>$HOME/Applications/SecurityRobotMenuBar</string>
+    </array>
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><true/>
+</dict>
+</plist>
+EOF
+    plutil -lint "$MP" >/dev/null
+    # Migration: carry the current armed state into the state file BEFORE the
+    # legacy agents are retired, so the supervisor resumes exactly where the
+    # launchd agents left off.
+    mkdir -p "$HOME/.securityrobot"
+    if pgrep -x timelapse >/dev/null 2>&1; then
+      printf 'armed %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" > "$HOME/.securityrobot/armed"
+    else
+      printf 'disarmed %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" > "$HOME/.securityrobot/armed"
+    fi
+    launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+    launchctl bootout "gui/$(id -u)/com.securityrobot.dailyview" 2>/dev/null || true
+    launchctl bootout "gui/$(id -u)/com.securityrobot.viewserver" 2>/dev/null || true
+    rm -f "$HOME/Library/LaunchAgents/com.securityrobot.armed.plist" \
+          "$HOME/Library/LaunchAgents/com.securityrobot.dailyview.plist" \
+          "$HOME/Library/LaunchAgents/com.securityrobot.viewserver.plist"
+    launchctl bootout "gui/$(id -u)/com.securityrobot.menubar" 2>/dev/null || true
+    launchctl bootstrap "gui/$(id -u)" "$MP"
+    echo "🟢🔴 SecurityRobotMenuBar installed as the single supervisor:"
+    echo "   recording · viewer · daily build · arming grace — all behind one menu icon."
+    echo "   Retired: com.securityrobot.armed · com.securityrobot.dailyview · com.securityrobot.viewserver."
+    echo "   Re-arm later anytime: ./arm (the supervisor picks it up)."
+    audit "supervisor installed (all agents folded)"
     ;;
   menubar)
     # The 🟢/🔴 menu-bar toggle: a remote control that shells out to ./arm and

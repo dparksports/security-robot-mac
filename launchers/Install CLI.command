@@ -66,31 +66,24 @@ swiftc -emit-object "$SRC_DIR/timelapse.swift" -o .itl.o \
 swiftc "$SRC_DIR/security_auth.swift" -o security_auth 2>/dev/null && echo "ok: security_auth (Touch ID disarm)" \
     || echo "⚠️  security_auth build failed — ./disarm needs it."
 
-say "always-on armed agent"
-if launchctl print "gui/$(id -u)/com.securityrobot.armed" >/dev/null 2>&1; then
-    echo "already installed and loaded."
-else
-    read -p "install it now? Recording survives crashes, logouts and reboots; stopping is ./disarm [y/N] " a
-    [ "${a:-N}" = "y" ] || [ "${a:-N}" = "Y" ] && "$CLI_DIR/install_arm_agent.sh"
-fi
-
-say "menu-bar toggle (🟢/🔴 in the top menu bar)"
+say "the supervisor app — one background item behind everything"
 if launchctl print "gui/$(id -u)/com.securityrobot.menubar" >/dev/null 2>&1; then
     echo "already installed."
 else
-    read -p "install it now? Arm/disarm from the menu bar, no Terminal needed [y/N] " m
-    [ "${m:-N}" = "y" ] || [ "${m:-N}" = "Y" ] && "$CLI_DIR/install_arm_agent.sh" menubar
+    read -p "install SecurityRobotMenuBar now? Recording, viewer, daily build and the 🟢/🔴 toggle behind ONE app [y/N] " a
+    [ "${a:-N}" = "y" ] || [ "${a:-N}" = "Y" ] && "$CLI_DIR/install_arm_agent.sh" all
 fi
 
 say "ready"
 cat <<'EOF'
-  Easiest control: the 🟢/🔴 toggle at the right end of the top menu bar.
+  Easiest control: the 🟢/🔴 toggle at the right end of the top menu bar
+  (it supervises recording, the viewer and the daily build).
   Terminal commands (from this folder):
-    ./arm        start recording (camera-verified before it claims success)
+    ./arm        start recording (camera-verified; 30 s arming grace before capture)
     ./disarm     stop — Touch ID, an audit photo, a journal entry
-    ./status     one-glance state: armed? agent? today's journal
+    ./status     one-glance state: armed? supervisor? today's journal
     open night_playback/index.html     the multi-day review viewer
-    view_today.command                 refresh + open the viewer
+    launchers/view_today.command       refresh + open the viewer
   The GUI app (SecurityRobotMac.app) is separate — same folder, its own arming.
 EOF
 read -n 1 -s -r -p "Press any key to close…"
