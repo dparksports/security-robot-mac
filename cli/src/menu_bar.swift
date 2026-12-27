@@ -9,10 +9,29 @@ import AppKit
 // post-disarm consolidation keep their single implementation. The icon is
 // state only: 🟢 recording · 🔴 disarmed · 🟡 switching.
 
-let rootPath: String = {
+// The binary installs to ~/Applications while the toolkit lives in the
+// project folder — search the known homes for ./arm instead of trusting the
+// binary's own directory.
+let scriptsRoot: String = {
+    let fm = FileManager.default
     let exe = Bundle.main.executablePath ?? ""
-    let dir = (exe as NSString).deletingLastPathComponent
-    return dir.isEmpty ? FileManager.default.currentDirectoryPath : dir
+    var candidates = [(exe as NSString).deletingLastPathComponent]
+    let home = fm.homeDirectoryForCurrentUser.path
+    candidates.append(home + "/SecurityRobotMac/cli")   // current layout
+    candidates.append(home + "/SecurityRobotMac")       // legacy layout
+    for dir in candidates where fm.fileExists(atPath: dir + "/arm")
+        && fm.fileExists(atPath: dir + "/disarm") {
+        return dir
+    }
+    return candidates[0].isEmpty ? fm.currentDirectoryPath : candidates[0]
+}()
+// night_playback/ and the session logs live at the project root — one level
+// above cli/ in the current layout, same folder in the legacy one.
+let appRoot: String = {
+    if scriptsRoot.hasSuffix("/cli") {
+        return (scriptsRoot as NSString).deletingLastPathComponent
+    }
+    return scriptsRoot
 }()
 
 func silent(_ path: String, _ args: [String]) -> Int32 {
@@ -86,7 +105,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
         busy = true
         refresh()
         DispatchQueue.global().async {
-            _ = silent(rootPath + "/" + (wasArmed ? "disarm" : "arm"), [])
+            _ = silent(scriptsRoot + "/" + (wasArmed ? "disarm" : "arm"), [])
             DispatchQueue.main.async {
                 self.busy = false
                 self.refresh()
@@ -101,12 +120,12 @@ final class Delegate: NSObject, NSApplicationDelegate {
         if up {
             NSWorkspace.shared.open(URL(string: "http://127.0.0.1:8766/")!)
         } else {
-            NSWorkspace.shared.open(URL(fileURLWithPath: rootPath + "/night_playback/index.html"))
+            NSWorkspace.shared.open(URL(fileURLWithPath: appRoot + "/night_playback/index.html"))
         }
     }
 
     @objc func showStatus() {
-        let text = capture(rootPath + "/status", [])
+        let text = capture(scriptsRoot + "/status", [])
         let alert = NSAlert()
         alert.messageText = "Security Robot — status"
         alert.alertStyle = .informational
