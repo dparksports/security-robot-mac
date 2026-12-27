@@ -38,6 +38,9 @@ class TimeLapseRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
     private let stallTimeout: TimeInterval = 10
     private var stallTimer: DispatchSourceTimer?
     private let captureInterval: TimeInterval
+    /// Arming grace: seconds between launch and the first captured frame —
+    /// time to leave home after arming without being recorded.
+    private let graceSeconds: TimeInterval
     private var isRecording = false
     private var sessionStartTime: CMTime?
     private let minFreeSpace: Int64 = 5_000_000_000 // 5 GB
@@ -50,9 +53,10 @@ class TimeLapseRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
     /// or finalizes segments.
     private let writerLock = NSLock()
 
-    init(interval: TimeInterval = 1.0, rotationSeconds: TimeInterval = 3600) {
+    init(interval: TimeInterval = 1.0, rotationSeconds: TimeInterval = 3600, graceSeconds: TimeInterval = 30) {
         self.captureInterval = interval
         self.rotationSeconds = rotationSeconds
+        self.graceSeconds = graceSeconds
         recordingDir = FileManager.default.currentDirectoryPath
         outputURL = TimeLapseRecorder.makeSegmentURL(dir: Self.segmentDirectory(root: recordingDir))
         super.init()
@@ -231,17 +235,10 @@ class TimeLapseRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
     // MARK: - Recording control
 
     func start() {
-        setupCapture()
-        captureSession.startRunning()
-        isRecording = true
-        startStallWatchdog()
-        print("[\(ts())] Time-lapse started (1 frame/\(captureInterval)s + audio) → \(outputURL.path)")
-        print("Segments rotate every \(Int(rotationSeconds))s: a hard kill can only lose the current segment.")
-        print("Press Ctrl+C to stop and save.")
-        print("Watchdog: auto-restart if no video frames for \(Int(stallTimeout))s (e.g. after sleep/wake).")
-
         // Session header — the first line a support investigation reads:
         // which build, which process tree, which options, which day folder.
+        // Journaled at the ARMED moment, before the grace period, so the audit
+        // trail says "armed at T" even though capture begins at T + grace.
         var parentName = "unknown"
         var buf = [CChar](repeating: 0, count: 4096)
         if proc_pidpath(getppid(), &buf, UInt32(buf.count)) > 0 {
@@ -255,7 +252,40 @@ class TimeLapseRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
             ("args", args),
             ("day_dir", journalDayDir),
             ("first_segment", outputURL.path),
-        ], nums: [("interval_s", Int64(captureInterval)), ("rotation_s", Int64(rotationSeconds))])
+        ], nums: [("interval_s", Int64(captureInterval)), ("rotation_s", Int64(rotationSeconds)),
+                  ("grace_s", Int64(graceSeconds))])
+
+        // Arming grace: leave home without being filmed. The camera stays off
+        // for `graceSeconds`; a disarm during the wait cancels cleanly before
+        // any capture begins. The watchdog arms only after capture starts, so
+        // the quiet grace window can't trip the stall restart.
+        if graceSeconds > 0 {
+            print("[\(ts())] 🟡 Arming grace — recording starts in \(Int(graceSeconds))s. Time to leave.")
+            SessionJournal.log("grace", dayDir: journalDayDir,
+                               fields: [("phase", "started")], nums: [("seconds", Int64(graceSeconds))])
+            SleepSupport.push("🟡 Armed — recording starts in \(Int(graceSeconds))s. Time to leave.")
+            let deadline = Date().addingTimeInterval(graceSeconds)
+            while Date() < deadline {
+                if OSAtomicAdd32(0, &shouldStop) != 0 {
+                    print("[\(ts())] Stopped during the arming grace — nothing was recorded.")
+                    journalStop(reason: "signal", detail: [("phase", "grace")])
+                    SleepSupport.push("🔴 Disarmed during the grace period — nothing recorded.")
+                    exit(0)
+                }
+                Thread.sleep(forTimeInterval: 0.5)
+            }
+            SessionJournal.log("grace", dayDir: journalDayDir,
+                               fields: [("phase", "ended")], nums: [("seconds", Int64(graceSeconds))])
+        }
+
+        setupCapture()
+        captureSession.startRunning()
+        isRecording = true
+        startStallWatchdog()
+        print("[\(ts())] Time-lapse started (1 frame/\(captureInterval)s + audio) → \(outputURL.path)")
+        print("Segments rotate every \(Int(rotationSeconds))s: a hard kill can only lose the current segment.")
+        print("Press Ctrl+C to stop and save.")
+        print("Watchdog: auto-restart if no video frames for \(Int(stallTimeout))s (e.g. after sleep/wake).")
         SleepSupport.push("🟢 Armed — recording started (\(Int(rotationSeconds / 60)) min files).")
     }
 
@@ -815,8 +845,9 @@ setvbuf(stdout, nil, _IOLBF, 0)
 SleepSupport.reportStaleInterruption()
 print("Remote push: \(SleepSupport.pushURL != nil ? "enabled (~/.securityrobot/push_url)" : "disabled (create ~/.securityrobot/push_url with an ntfy.sh-style URL to enable)")")
 
-// Options: --rotation SECONDS (one file per SECONDS; default 3600 = hourly) and --help.
+// Options: --rotation SECONDS, --grace SECONDS (arming grace), and --help.
 var rotationSeconds: TimeInterval = 3600
+var graceSeconds: TimeInterval = 30
 var arguments = Array(CommandLine.arguments.dropFirst())
 while let arg = arguments.first {
     arguments.removeFirst()
@@ -827,10 +858,18 @@ while let arg = arguments.first {
         }
         rotationSeconds = seconds
         arguments.removeFirst()
+    } else if arg == "--grace" {
+        guard let value = arguments.first, let seconds = Double(value), seconds >= 0, seconds <= 600 else {
+            print("Usage: timelapse --grace SECONDS  (0–600; default 30 — arming grace before capture)")
+            exit(1)
+        }
+        graceSeconds = seconds
+        arguments.removeFirst()
     } else if arg == "--help" || arg == "-h" {
-        print("Usage: timelapse [--rotation SECONDS]\n"
+        print("Usage: timelapse [--rotation SECONDS] [--grace SECONDS]\n"
             + "  Records continuously (1 frame/s + audio) into recordings/<day>/, one MOV per rotation.\n"
             + "  --rotation SECONDS   segment length, 60–86400 (default 3600 — one file per hour)\n"
+            + "  --grace SECONDS      arming grace before capture, 0–600 (default 30 — time to leave home)\n"
             + "  Ctrl+C exits gracefully; sleep and terminal close finalize the current file first.")
         exit(0)
     } else {
@@ -838,8 +877,11 @@ while let arg = arguments.first {
         exit(1)
     }
 }
-let recorder = TimeLapseRecorder(interval: 1.0, rotationSeconds: rotationSeconds)
+let recorder = TimeLapseRecorder(interval: 1.0, rotationSeconds: rotationSeconds, graceSeconds: graceSeconds)
 print("Segment rotation: every \(Int(rotationSeconds / 60)) min (change with --rotation SECONDS).")
+if graceSeconds > 0 {
+    print("Arming grace: \(Int(graceSeconds)) s after launch before the camera starts (change with --grace SECONDS).")
+}
 
 // Notify the user around system sleep (accidental power button,  Sleep, lid close).
 let wsCenter = NSWorkspace.shared.notificationCenter

@@ -237,6 +237,11 @@ clang timelapse.o -o timelapse -Wl,-sectcreate,__TEXT,__info_plist,cli/Info.plis
 ./cli/arm                    # idempotent re-arm
 ```
 
+**30-second arming grace:** capture begins ~30 s after arming — the camera stays
+off during the wait so you can leave home without being filmed. A disarm during the
+grace cancels before anything is captured; the journal records armed-at vs
+capture-from times. Disable with `--grace 0`.
+
 </details>
 
 <details>
