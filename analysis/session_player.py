@@ -674,7 +674,9 @@ def stitch(ffmpeg, ffprobe, entries, holes, work_dir, out_path, quality, proxy_w
     # Build to a temp name and move into place only on success: with +faststart
     # the output has no moov atom until ffmpeg's final remux pass, and a proxy
     # served mid-build is exactly the "black video" the browser shows.
-    tmp_path = out_path + ".building"
+    # The temp name keeps an .mp4 extension — ffmpeg picks the muxer from the
+    # extension and refuses an unknown one like ".building".
+    tmp_path = out_path + ".building.mp4"
     if quality == "original":
         cmd += ["-c", "copy", tmp_path]
     else:
