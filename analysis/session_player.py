@@ -2018,15 +2018,15 @@ def main():
         print(f"   🗑  pruned {pruned} derived run(s) older than {args.retention:g} days — "
               f"{freed / 1e9:.2f} GB freed (recordings untouched)")
 
-    index_path, built = consolidate(args, ffmpeg, ffprobe, out_dir)
-
-    print()
-    for html_path, _info in built:
-        print(f"   player: {os.path.relpath(html_path)}")
-    print(f"   viewer: {os.path.relpath(index_path)}  ← open this")
     index_url = f"http://127.0.0.1:{args.serve}/index.html"
     if args.serve:
+        # Bind FIRST, consolidate in the background: a viewer that is down for
+        # the whole build is a viewer the user cannot reach at exactly the
+        # moment they want it (the 09:00-job lesson). The page on disk is
+        # served as-is while builds run; cards carry a building badge and the
+        # index file is rewritten when consolidation lands — just refresh.
         import functools
+        import threading
 
         SERVE_STATE.update(args=args, ffmpeg=ffmpeg, ffprobe=ffprobe, out_dir=out_dir)
 
@@ -2035,19 +2035,42 @@ def main():
             allow_rebuild = True                   # …and reconsolidate recent days
 
         handler = functools.partial(Serving, directory=out_dir)
-        print(f"\n   serving {out_dir} at http://127.0.0.1:{args.serve}/ (Ctrl+C to stop)")
+        print(f"   serving {out_dir} at http://127.0.0.1:{args.serve}/ immediately; "
+              f"consolidation continues in the background", flush=True)
         try:
             server = http.server.ThreadingHTTPServer(("127.0.0.1", args.serve), handler)
         except OSError:
-            print("   … though a server is already on that port — opening the viewer there instead")
+            print("   … though a server is already on that port — consolidating and opening the viewer there instead")
+            consolidate(args, ffmpeg, ffprobe, out_dir)
             if args.open:
                 subprocess.Popen(["open", index_url])
             return
+
+        def build_in_background():
+            # The same lock the /reconsolidate and /delete endpoints use, so a
+            # background build can't race a viewer action.
+            if not _rebuild_lock.acquire(blocking=False):
+                print("   ⏭  a consolidation is already running — skipping the startup build", flush=True)
+                return
+            try:
+                consolidate(args, ffmpeg, ffprobe, out_dir)
+            except Exception as error:
+                print(f"   ⚠️  background consolidation failed: {error}", flush=True)
+            finally:
+                _rebuild_lock.release()
+
+        threading.Thread(target=build_in_background, daemon=True).start()
         if args.open:
             subprocess.Popen(["open", index_url])
         server.serve_forever()
-    elif args.open:
-        subprocess.run(["open", index_path])
+    else:
+        index_path, built = consolidate(args, ffmpeg, ffprobe, out_dir)
+        print()
+        for html_path, _info in built:
+            print(f"   player: {os.path.relpath(html_path)}")
+        print(f"   viewer: {os.path.relpath(index_path)}  ← open this")
+        if args.open:
+            subprocess.run(["open", index_path])
 
 
 if __name__ == "__main__":
