@@ -60,16 +60,20 @@ func silent(_ path: String, _ args: [String]) -> Int32 {
 }
 
 func capture(_ path: String, _ args: [String]) -> String {
+    return runWithOutput(path, args).1
+}
+
+func runWithOutput(_ path: String, _ args: [String]) -> (Int32, String) {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: path)
     p.arguments = args
     let pipe = Pipe()
     p.standardOutput = pipe
-    p.standardError = FileHandle.nullDevice
-    do { try p.run() } catch { return "" }
+    p.standardError = pipe
+    do { try p.run() } catch { return (-1, error.localizedDescription) }
     let data = pipe.fileHandleForReading.readDataToEndOfFile()
     p.waitUntilExit()
-    return String(data: data, encoding: .utf8) ?? ""
+    return (p.terminationStatus, String(data: data, encoding: .utf8) ?? "")
 }
 
 func recorderAlive() -> Bool {
@@ -341,6 +345,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
         refreshMenu()
         DispatchQueue.global().async { [weak self] in
             guard let self = self else { return }
+            var failureOutput: String? = nil
             if self.supervisor.ownsRecorder {
                 // supervisor mode: flip the state file; the reconcile loop
                 // spawns or stops the recorder within one tick
@@ -354,11 +359,24 @@ final class Delegate: NSObject, NSApplicationDelegate {
                     Thread.sleep(forTimeInterval: 3)   // give the spawner a tick
                 }
             } else {
-                _ = silent(self.scriptsRootLegacy + "/" + (wasArmed ? "disarm" : "arm"), [])
+                let (rc, out) = runWithOutput(self.scriptsRootLegacy + "/" + (wasArmed ? "disarm" : "arm"), [])
+                if rc != 0 {
+                    failureOutput = out.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if failureOutput?.isEmpty ?? true {
+                        failureOutput = "Command exited with code \(rc). Run ./cli/status --diagnose for details."
+                    }
+                }
             }
             DispatchQueue.main.async {
                 self.busy = false
                 self.refreshMenu()
+                if let err = failureOutput {
+                    let alert = NSAlert()
+                    alert.messageText = wasArmed ? "Security Robot — Disarm failed" : "Security Robot — Arm failed"
+                    alert.informativeText = err
+                    alert.alertStyle = .warning
+                    alert.runModal()
+                }
             }
         }
     }

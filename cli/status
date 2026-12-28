@@ -1,7 +1,11 @@
 #!/bin/bash
 # One-glance state of the security robot — the first troubleshooting step.
 #   ./status
-cd "$(dirname "${BASH_SOURCE[0]}")"
+#   ./status --diagnose
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$SCRIPT_DIR"
+[ "$(basename "$SCRIPT_DIR")" = "cli" ] && [ -d "$SCRIPT_DIR/src" ] && ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+cd "$ROOT" || exit 1
 
 REC="not running"
 PID=$(pgrep -x timelapse | head -1)
@@ -49,4 +53,24 @@ else
   echo "  supervisor: not installed (menu-bar toggle: cli/install_arm_agent.sh menubar)"
 fi
 echo "────────────────────────────────────────────────────"
-echo "  arm: ./arm    disarm: ./disarm    viewer: night_playback/index.html"
+echo "  arm: ./arm    disarm: ./disarm    diagnose: ./status --diagnose"
+
+if [ "${1:-}" = "--diagnose" ]; then
+  echo ""
+  echo "── Diagnostics ─────────────────────────────────────"
+  echo "  root     : $ROOT"
+  echo "  venv     : $([ -x "$ROOT/.venv/bin/python" ] && echo ok || echo MISSING)"
+  echo "  ffmpeg   : $(command -v ffmpeg 2>/dev/null || ([ -x "$ROOT/ffmpeg" ] && echo "$ROOT/ffmpeg") || echo MISSING)"
+  for lbl in com.securityrobot.armed com.securityrobot.menubar com.securityrobot.viewserver com.securityrobot.dailyview; do
+    plist="$HOME/Library/LaunchAgents/${lbl}.plist"
+    if [ -f "$plist" ]; then
+      st=$(launchctl print "gui/$(id -u)/$lbl" 2>&1 | awk -F'= ' '/state = /{print $2; exit}')
+      ec=$(launchctl print "gui/$(id -u)/$lbl" 2>&1 | awk -F'= ' '/last exit code = /{print $2; exit}')
+      echo "  plist    : $lbl (state=${st:-unloaded}, last_exit=${ec:-n/a})"
+    fi
+  done
+  if [ -f "$ROOT/armed_session.log" ]; then
+    echo "  armed_session.log (last 10 lines):"
+    tail -10 "$ROOT/armed_session.log" | sed 's/^/    /'
+  fi
+fi
