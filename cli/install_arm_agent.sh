@@ -22,6 +22,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$SCRIPT_DIR"
 [ "$(basename "$SCRIPT_DIR")" = "cli" ] && [ -d "$SCRIPT_DIR/../cli/src" ] && ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$ROOT"
+case "$ROOT" in
+  "$HOME/Downloads"/*|"$HOME/Downloads"|"$HOME/Desktop"/*|"$HOME/Desktop"|"$HOME/Documents"/*|"$HOME/Documents")
+    echo "⚠️  Warning: $ROOT is inside a macOS-protected folder (Downloads/Desktop/Documents)."
+    echo "   Background launchd agents may be blocked by macOS; move this folder to ~/Applications/SecurityRobot/ if arming fails."
+    ;;
+esac
 LABEL="com.securityrobot.armed"
 ACTION="install"
 
