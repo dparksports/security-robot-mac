@@ -26,14 +26,22 @@ let domDir = home + "/.securityrobot"
 // project folder — search the known homes for ./arm instead of trusting the
 // binary's own directory.
 let scriptsRoot: String = {
-    var candidates = [((Bundle.main.executablePath ?? "") as NSString).deletingLastPathComponent]
+    var candidates: [String] = []
+    if let env = ProcessInfo.processInfo.environment["SECURITY_ROBOT_ROOT"], !env.isEmpty {
+        candidates.append(env + "/cli")
+        candidates.append(env)
+    }
+    let cwd = fm.currentDirectoryPath
+    candidates.append(cwd + "/cli")
+    candidates.append(cwd)
+    candidates.append(((Bundle.main.executablePath ?? "") as NSString).deletingLastPathComponent)
     candidates.append(home + "/SecurityRobotMac/cli")   // current layout
     candidates.append(home + "/SecurityRobotMac")       // legacy layout
     for dir in candidates where fm.fileExists(atPath: dir + "/arm")
         && fm.fileExists(atPath: dir + "/disarm") {
         return dir
     }
-    return candidates[0].isEmpty ? fm.currentDirectoryPath : candidates[0]
+    return candidates.first ?? cwd
 }()
 // night_playback/, .venv/, analysis/ live at the project root — one level
 // above cli/ in the current layout, same folder in the legacy one.
@@ -346,19 +354,15 @@ final class Delegate: NSObject, NSApplicationDelegate {
         DispatchQueue.global().async { [weak self] in
             guard let self = self else { return }
             var failureOutput: String? = nil
-            if self.supervisor.ownsRecorder {
-                // supervisor mode: flip the state file; the reconcile loop
-                // spawns or stops the recorder within one tick
-                writeState(!wasArmed)
-                if wasArmed {
-                    let deadline = Date().addingTimeInterval(20)
-                    while recorderAlive() && Date() < deadline {
-                        Thread.sleep(forTimeInterval: 1)
-                    }
-                } else {
-                    Thread.sleep(forTimeInterval: 3)   // give the spawner a tick
-                }
+            if self.supervisor.ownsRecorder && !wasArmed {
+                // supervisor mode arming: flip the state file; the reconcile
+                // loop spawns the recorder within one tick
+                writeState(true)
+                Thread.sleep(forTimeInterval: 3)   // give the spawner a tick
             } else {
+                // Disarming ALWAYS goes through cli/disarm -> security_auth
+                // (Touch ID fingerprint only, no PIN/password fallback, plus
+                // audit photo and audit.log).
                 let (rc, out) = runWithOutput(self.scriptsRootLegacy + "/" + (wasArmed ? "disarm" : "arm"), [])
                 if rc != 0 {
                     failureOutput = out.trimmingCharacters(in: .whitespacesAndNewlines)

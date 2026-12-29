@@ -131,6 +131,13 @@ case "$ACTION" in
     <key>ProgramArguments</key><array>
         <string>$HOME/Applications/SecurityRobotMenuBar</string>
     </array>
+    <key>WorkingDirectory</key>
+    <string>$ROOT</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>SECURITY_ROBOT_ROOT</key>
+        <string>$ROOT</string>
+    </dict>
     <key>RunAtLoad</key><true/>
     <key>KeepAlive</key><true/>
 </dict>
@@ -153,6 +160,7 @@ EOF
           "$HOME/Library/LaunchAgents/com.securityrobot.dailyview.plist" \
           "$HOME/Library/LaunchAgents/com.securityrobot.viewserver.plist"
     launchctl bootout "gui/$(id -u)/com.securityrobot.menubar" 2>/dev/null || true
+    sleep 1
     launchctl bootstrap "gui/$(id -u)" "$MP"
     echo "🟢🔴 SecurityRobotMenuBar installed as the single supervisor:"
     echo "   recording · viewer · daily build · arming grace — all behind one menu icon."
@@ -181,6 +189,13 @@ EOF
     <key>ProgramArguments</key><array>
         <string>$HOME/Applications/SecurityRobotMenuBar</string>
     </array>
+    <key>WorkingDirectory</key>
+    <string>$ROOT</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>SECURITY_ROBOT_ROOT</key>
+        <string>$ROOT</string>
+    </dict>
     <key>RunAtLoad</key><true/>
     <key>KeepAlive</key><true/>
 </dict>
@@ -188,6 +203,7 @@ EOF
 EOF
     plutil -lint "$MP" >/dev/null
     launchctl bootout "gui/$(id -u)/com.securityrobot.menubar" 2>/dev/null || true
+    sleep 1
     launchctl bootstrap "gui/$(id -u)" "$MP"
     echo "🟢🔴 menu-bar toggle installed — look for it at the right end of the top menu bar."
     audit "menubar installed"
