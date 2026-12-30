@@ -47,6 +47,8 @@ sed -i '' "/CFBundleShortVersionString/{N;s|<string>[0-9.]*</string>|<string>${V
     SecurityRobotMac/Info-Mac.plist
 sed -i '' "/CFBundleVersion/{N;s|<string>[0-9.]*</string>|<string>${VERSION}</string>|;}" \
     SecurityRobotMac/Info-Mac.plist
+sed -i '' "/CFBundleShortVersionString/{N;s|<string>[0-9.]*</string>|<string>${VERSION}</string>|;}" \
+    cli/Info-menu.plist
 sed -i '' "s/MARKETING_VERSION = [0-9.]*;/MARKETING_VERSION = ${VERSION};/g" \
     SecurityRobotMac/SecurityRobotMac.xcodeproj/project.pbxproj
 

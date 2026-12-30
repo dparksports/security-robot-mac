@@ -17,6 +17,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // foreground (the alarm banner is visible, but the user may be on
         // another display or the screen may be locked).
         UNUserNotificationCenter.current().delegate = self
+
+        // Auto-install or upgrade the bundled menu-bar helper whenever this
+        // app launches with a new version (stops old version, replaces binary,
+        // restarts LaunchAgent).
+        MenuBarInstaller.syncIfNeeded()
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter,

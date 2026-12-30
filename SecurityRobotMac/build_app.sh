@@ -50,6 +50,22 @@ if [ -f AppIcon.icns ]; then
     cp AppIcon.icns "$APP_DIR/Contents/Resources/AppIcon.icns"
 fi
 
+# Bundle the menu-bar helper so drag-and-drop installs/upgrades it on first launch.
+mkdir -p "$APP_DIR/Contents/Helpers"
+if [ -f ../cli/src/menu_bar.swift ] && [ -f ../cli/Info-menu.plist ]; then
+    echo "Compiling bundled SecurityRobotMenuBar helper…"
+    if swiftc -O -target "$(uname -m)-apple-macos14.0" -emit-object ../cli/src/menu_bar.swift -o "$BUILD_DIR/.menubar.o" \
+            2>> "$BUILD_DIR/logs/compile.log" \
+       && clang "$BUILD_DIR/.menubar.o" -o "$APP_DIR/Contents/Helpers/SecurityRobotMenuBar" \
+            -Wl,-sectcreate,__TEXT,__info_plist,../cli/Info-menu.plist \
+            2>> "$BUILD_DIR/logs/compile.log"; then
+        chmod +x "$APP_DIR/Contents/Helpers/SecurityRobotMenuBar"
+    else
+        echo "WARN: bundled SecurityRobotMenuBar failed to compile (see $BUILD_DIR/logs/compile.log)"
+    fi
+    rm -f "$BUILD_DIR/.menubar.o"
+fi
+
 # The linker's ad-hoc signature covers only the executable — Gatekeeper then
 # reports a quarantined download as "damaged/incomplete" because the bundle
 # has no resource seal. Re-sign the whole bundle ad-hoc now that Info.plist

@@ -257,11 +257,16 @@ final class Delegate: NSObject, NSApplicationDelegate {
     var graceItems: [NSMenuItem] = []
     let graceChoices: [(String, Int)] = [("Off (record at once)", 0), ("15 s", 15), ("30 s", 30),
                                          ("60 s", 60), ("2 min", 120), ("5 min", 300)]
+    private let appVersion: String = {
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "unknown"
+    }()
     private var viewerCheckAt = Date.distantPast
     private var viewerCheckUp = false
 
     func applicationDidFinishLaunching(_ note: Notification) {
         menu.autoenablesItems = false
+        let versionItem = NSMenuItem(title: "Version \(appVersion)", action: nil, keyEquivalent: "")
+        versionItem.isEnabled = false
         lineItem = NSMenuItem(title: "Checking…", action: nil, keyEquivalent: "")
         toggleItem = NSMenuItem(title: "Arm", action: #selector(toggle), keyEquivalent: "")
         toggleItem.target = self
@@ -272,7 +277,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
         rebuildItem.target = self
         let graceHeader = NSMenuItem(title: "Arming grace (applies next arm)", action: nil, keyEquivalent: "")
         graceHeader.isEnabled = false
-        var items: [NSMenuItem] = [lineItem, NSMenuItem.separator(), toggleItem, NSMenuItem.separator(),
+        var items: [NSMenuItem] = [lineItem, versionItem, NSMenuItem.separator(), toggleItem, NSMenuItem.separator(),
                                    viewerLine, viewerToggleItem, rebuildItem, NSMenuItem.separator(), graceHeader]
         for (label, seconds) in graceChoices {
             let mi = NSMenuItem(title: label, action: #selector(setGrace(_:)), keyEquivalent: "")
@@ -416,6 +421,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
 
     @objc func showStatus() {
         var text = capture(scriptsRoot + "/status", [])
+        text += "\nversion    : \(appVersion)"
         text += "\nsupervisor : owns recorder = \(supervisor.ownsRecorder ? "yes" : "no (legacy launchd)")"
         text += "\nviewer     : \(viewerUp() ? "serving :8766" : (viewerEnabledSetting() ? "starting/stopped" : "off"))"
         if let d = supervisor.lastDaily {
