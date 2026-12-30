@@ -135,6 +135,10 @@ func autoDisarmOnUnlockSetting() -> Bool {
     (readSettings()["auto_disarm_on_unlock"] as? NSNumber)?.boolValue ?? true
 }
 
+func armOnSleepSetting() -> Bool {
+    (readSettings()["arm_on_sleep"] as? NSNumber)?.boolValue ?? false
+}
+
 func lastReviewedTs() -> TimeInterval {
     (readSettings()["last_reviewed_ts"] as? NSNumber)?.doubleValue ?? 0
 }
@@ -449,6 +453,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
     var viewerLine: NSMenuItem!
     var toggleItem: NSMenuItem!
     var autoArmItem: NSMenuItem!
+    var armOnSleepItem: NSMenuItem!
     var autoDisarmItem: NSMenuItem!
     var markReviewedItem: NSMenuItem!
     var viewerToggleItem: NSMenuItem!
@@ -467,6 +472,8 @@ final class Delegate: NSObject, NSApplicationDelegate {
     private let popover = NSPopover()
     private let popoverVC = EventPopoverController()
     private var hoverTimer: Timer?
+    private var isSleeping = false
+    private var lastSleepOrWakeAt = Date.distantPast
 
     func applicationDidFinishLaunching(_ note: Notification) {
         menu.autoenablesItems = false
@@ -482,6 +489,8 @@ final class Delegate: NSObject, NSApplicationDelegate {
         markReviewedItem.target = self
         autoArmItem = NSMenuItem(title: "Auto-arm when Mac locks", action: #selector(toggleAutoArm), keyEquivalent: "")
         autoArmItem.target = self
+        armOnSleepItem = NSMenuItem(title: "Auto-arm on system sleep", action: #selector(toggleArmOnSleep), keyEquivalent: "")
+        armOnSleepItem.target = self
         autoDisarmItem = NSMenuItem(title: "Auto-disarm when Mac unlocks", action: #selector(toggleAutoDisarm), keyEquivalent: "")
         autoDisarmItem.target = self
         viewerLine = NSMenuItem(title: "Viewer — …", action: nil, keyEquivalent: "")
@@ -492,7 +501,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
         let graceHeader = NSMenuItem(title: "Arming grace (applies next arm)", action: nil, keyEquivalent: "")
         graceHeader.isEnabled = false
         var items: [NSMenuItem] = [lineItem, versionItem, permItem, NSMenuItem.separator(), toggleItem, markReviewedItem,
-                                   NSMenuItem.separator(), autoArmItem, autoDisarmItem, NSMenuItem.separator(),
+                                   NSMenuItem.separator(), autoArmItem, armOnSleepItem, autoDisarmItem, NSMenuItem.separator(),
                                    viewerLine, viewerToggleItem, rebuildItem, NSMenuItem.separator(), graceHeader]
         for (label, seconds) in graceChoices {
             let mi = NSMenuItem(title: label, action: #selector(setGrace(_:)), keyEquivalent: "")
@@ -540,10 +549,14 @@ final class Delegate: NSObject, NSApplicationDelegate {
             btn.addSubview(tracker)
         }
 
-        // Auto-arm on screen lock & auto-disarm on screen unlock (both default ON).
+        // Auto-arm on screen lock & auto-disarm on screen unlock.
         let dnc = DistributedNotificationCenter.default()
         dnc.addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
             guard let self = self, autoArmOnLockSetting(), !self.armed() else { return }
+            if !armOnSleepSetting() && (self.isSleeping || Date().timeIntervalSince(self.lastSleepOrWakeAt) < 5) {
+                auditEvent("arm", "skipped_sleep_lock")
+                return
+            }
             auditEvent("arm", "auto_arm_on_lock")
             if self.supervisor.ownsRecorder {
                 writeState(true)
@@ -581,10 +594,22 @@ final class Delegate: NSObject, NSApplicationDelegate {
             self.refreshEvents()
             self.refreshMenu()
         }
+        // Track sleep/wake so system-sleep locks don't unexpectedly arm on wake
+        // unless the user opted into "Auto-arm on system sleep".
+        let wsnc = NSWorkspace.shared.notificationCenter
+        wsnc.addObserver(
+            forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.isSleeping = true
+            self?.lastSleepOrWakeAt = Date()
+        }
         // Catch-up when the Mac wakes from sleep.
-        NSWorkspace.shared.notificationCenter.addObserver(
+        wsnc.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
-        ) { _ in
+        ) { [weak self] _ in
+            guard let self = self else { return }
+            self.isSleeping = false
+            self.lastSleepOrWakeAt = Date()
             self.supervisor.runDailyIfDue()
             self.supervisor.reconcile()
             self.refreshEvents(force: true)
@@ -674,6 +699,8 @@ final class Delegate: NSObject, NSApplicationDelegate {
         markReviewedItem.isHidden = (count == 0)
         markReviewedItem.title = "Mark \(count) event\(count == 1 ? "" : "s") reviewed"
         autoArmItem.state = autoArmOnLockSetting() ? .on : .off
+        armOnSleepItem.state = armOnSleepSetting() ? .on : .off
+        armOnSleepItem.isEnabled = autoArmOnLockSetting()
         autoDisarmItem.state = autoDisarmOnUnlockSetting() ? .on : .off
         viewerLine.title = up ? "Viewer — serving at :8766"
                               : (viewerEnabledSetting() ? "Viewer — starting…" : "Viewer — off")
@@ -688,6 +715,11 @@ final class Delegate: NSObject, NSApplicationDelegate {
 
     @objc func toggleAutoArm() {
         writeSetting("auto_arm_on_lock", !autoArmOnLockSetting())
+        refreshMenu()
+    }
+
+    @objc func toggleArmOnSleep() {
+        writeSetting("arm_on_sleep", !armOnSleepSetting())
         refreshMenu()
     }
 
