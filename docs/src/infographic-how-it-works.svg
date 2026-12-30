@@ -1,83 +1,58 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="540" viewBox="0 0 1200 540" role="img" aria-label="How It Works: 4 Simple Steps">
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="520" viewBox="0 0 1200 520" role="img" aria-label="4 Simple Steps">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#0b1220"/>
-      <stop offset="1" stop-color="#0e1a2f"/>
+    <linearGradient id="slateBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#565A65"/>
+      <stop offset="1" stop-color="#2B2E36"/>
     </linearGradient>
-    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-      <path d="M0 0 L10 5 L0 10 z" fill="#475569"/>
-    </marker>
+    <filter id="cardShadow" x="-8%" y="-8%" width="116%" height="120%">
+      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#000000" flood-opacity="0.28"/>
+    </filter>
   </defs>
 
-  <rect width="1200" height="540" rx="24" fill="url(#bg)"/>
+  <rect width="1200" height="520" rx="28" fill="url(#slateBg)"/>
+  <rect x="2" y="2" width="1196" height="516" rx="26" fill="none" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5"/>
 
   <!-- Header -->
-  <text x="60" y="58" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="13" letter-spacing="2.5" fill="#64748b">EVERYDAY WORKFLOW</text>
-  <text x="60" y="102" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="34" font-weight="700" fill="#f1f5f9">How It Works: 4 Simple Steps</text>
-  <text x="60" y="132" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="15.5" fill="#94a3b8">Set up your dorm, apartment, home, or office in under two minutes.</text>
+  <text x="56" y="76" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="46" font-weight="800" fill="#FAF9F4">4 Simple Steps. Zero Effort.</text>
+  <text x="56" y="114" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="21" font-weight="500" fill="#D5D7DD">Set up your dorm, apartment, home, or office in under two minutes.</text>
 
   <!-- Step 1 -->
-  <rect x="60" y="168" width="246" height="312" rx="18" fill="#111c30" stroke="#22344f" stroke-width="1.5"/>
-  <rect x="84" y="192" width="40" height="40" rx="12" fill="#0c2a44"/>
-  <text x="104" y="219" text-anchor="middle" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="18" font-weight="700" fill="#38bdf8">1</text>
-  <text x="138" y="218" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="19" font-weight="700" fill="#f1f5f9">Place &amp; Arm</text>
-  <line x1="84" y1="250" x2="282" y2="250" stroke="#22344f"/>
-  <text x="84" y="284" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="14.5" fill="#cbd5e1">Point your Mac toward</text>
-  <text x="84" y="306" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="14.5" fill="#cbd5e1">the door or room.</text>
-  <text x="84" y="342" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="14.5" fill="#94a3b8">Click <tspan font-weight="700" fill="#7dd3fc">ARM</tspan> — you get a</text>
-  <text x="84" y="364" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="14.5" fill="#94a3b8">5-second countdown to</text>
-  <text x="84" y="386" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="14.5" fill="#94a3b8">leave the room.</text>
-  <rect x="84" y="420" width="198" height="34" rx="10" fill="#0c2a44"/>
-  <text x="183" y="442" text-anchor="middle" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="12.5" font-weight="600" fill="#7dd3fc">Display sleeps to save power</text>
-
-  <!-- Arrow 1->2 -->
-  <line x1="312" y1="324" x2="332" y2="324" stroke="#475569" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <rect x="56" y="152" width="250" height="312" rx="22" fill="#FAF9F4" filter="url(#cardShadow)"/>
+  <path d="M84 152 H132 V216 L108 200 L84 216 Z" fill="#FF5B45"/>
+  <text x="108" y="191" text-anchor="middle" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="26" font-weight="800" fill="#FAF9F4">1</text>
+  <text x="84" y="268" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="27" font-weight="800" fill="#23262D">Drag &amp; Open</text>
+  <text x="84" y="308" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="19" font-weight="500" fill="#5E626B">Drop into Applications.</text>
+  <text x="84" y="336" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="19" font-weight="500" fill="#5E626B">Menu bar auto-installs.</text>
+  <rect x="84" y="392" width="194" height="40" rx="20" fill="#EFECE4"/>
+  <text x="181" y="418" text-anchor="middle" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="17" font-weight="700" fill="#23262D">Built-in or USB Cam</text>
 
   <!-- Step 2 -->
-  <rect x="338" y="168" width="246" height="312" rx="18" fill="#111c30" stroke="#22344f" stroke-width="1.5"/>
-  <rect x="362" y="192" width="40" height="40" rx="12" fill="#0c2f22"/>
-  <text x="382" y="219" text-anchor="middle" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="18" font-weight="700" fill="#34d399">2</text>
-  <text x="416" y="218" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="19" font-weight="700" fill="#f1f5f9">Watch &amp; Listen</text>
-  <line x1="362" y1="250" x2="560" y2="250" stroke="#22344f"/>
-  <text x="362" y="284" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="14.5" fill="#cbd5e1">Monitors for people,</text>
-  <text x="362" y="306" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="14.5" fill="#cbd5e1">motion, and loud sound.</text>
-  <text x="362" y="342" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="14.5" fill="#94a3b8">Saves clips automatically</text>
-  <text x="362" y="364" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="14.5" fill="#94a3b8">with exact time stamps</text>
-  <text x="362" y="386" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="14.5" fill="#94a3b8">burned into the video.</text>
-  <rect x="362" y="420" width="198" height="34" rx="10" fill="#0c2f22"/>
-  <text x="461" y="442" text-anchor="middle" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="12.5" font-weight="600" fill="#6ee7b7">Off = camera &amp; mic 100% off</text>
-
-  <!-- Arrow 2->3 -->
-  <line x1="590" y1="324" x2="610" y2="324" stroke="#475569" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <rect x="334" y="152" width="250" height="312" rx="22" fill="#FAF9F4" filter="url(#cardShadow)"/>
+  <path d="M362 152 H410 V216 L386 200 L362 216 Z" fill="#FF5B45"/>
+  <text x="386" y="191" text-anchor="middle" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="26" font-weight="800" fill="#FAF9F4">2</text>
+  <text x="362" y="268" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="27" font-weight="800" fill="#23262D">Lock Your Mac</text>
+  <text x="362" y="308" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="19" font-weight="500" fill="#5E626B">Auto-arms on lock,</text>
+  <text x="362" y="336" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="19" font-weight="500" fill="#5E626B">or click Arm anytime.</text>
+  <rect x="362" y="392" width="194" height="40" rx="20" fill="#E6F7F0"/>
+  <text x="459" y="418" text-anchor="middle" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="17" font-weight="700" fill="#065F46">Screen Sleeps Quietly</text>
 
   <!-- Step 3 -->
-  <rect x="616" y="168" width="246" height="312" rx="18" fill="#111c30" stroke="#22344f" stroke-width="1.5"/>
-  <rect x="640" y="192" width="40" height="40" rx="12" fill="#2a2113"/>
-  <text x="660" y="219" text-anchor="middle" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="18" font-weight="700" fill="#fbbf24">3</text>
-  <text x="694" y="218" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="19" font-weight="700" fill="#f1f5f9">PIN &amp; Alert</text>
-  <line x1="640" y1="250" x2="838" y2="250" stroke="#22344f"/>
-  <text x="640" y="284" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="14.5" fill="#cbd5e1">When triggered, a PIN</text>
-  <text x="640" y="306" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="14.5" fill="#cbd5e1">grace timer starts (10–60s).</text>
-  <text x="640" y="342" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="14.5" fill="#94a3b8">No PIN? Sends a Mac alert</text>
-  <text x="640" y="364" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="14.5" fill="#94a3b8">+ optional phone push</text>
-  <text x="640" y="386" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="14.5" fill="#94a3b8">with a photo of the room.</text>
-  <rect x="640" y="420" width="198" height="34" rx="10" fill="#2a2113"/>
-  <text x="739" y="442" text-anchor="middle" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="12.5" font-weight="600" fill="#fde68a">4-digit PIN to disarm</text>
-
-  <!-- Arrow 3->4 -->
-  <line x1="868" y1="324" x2="888" y2="324" stroke="#475569" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <rect x="612" y="152" width="250" height="312" rx="22" fill="#FAF9F4" filter="url(#cardShadow)"/>
+  <path d="M640 152 H688 V216 L664 200 L640 216 Z" fill="#FF5B45"/>
+  <text x="664" y="191" text-anchor="middle" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="26" font-weight="800" fill="#FAF9F4">3</text>
+  <text x="640" y="268" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="27" font-weight="800" fill="#23262D">Smart Alerts</text>
+  <text x="640" y="308" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="19" font-weight="500" fill="#5E626B">Detects people &amp; sound.</text>
+  <text x="640" y="336" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="19" font-weight="500" fill="#5E626B">Sends photo to phone.</text>
+  <rect x="640" y="392" width="194" height="40" rx="20" fill="#FFEBE8"/>
+  <text x="737" y="418" text-anchor="middle" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="17" font-weight="700" fill="#B91C1C">PIN / Touch ID Gate</text>
 
   <!-- Step 4 -->
-  <rect x="894" y="168" width="246" height="312" rx="18" fill="#111c30" stroke="#22344f" stroke-width="1.5"/>
-  <rect x="918" y="192" width="40" height="40" rx="12" fill="#2b1722"/>
-  <text x="938" y="219" text-anchor="middle" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="18" font-weight="700" fill="#fb7185">4</text>
-  <text x="972" y="218" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="19" font-weight="700" fill="#f1f5f9">View Fast</text>
-  <line x1="918" y1="250" x2="1116" y2="250" stroke="#22344f"/>
-  <text x="918" y="284" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="14.5" fill="#cbd5e1">Open the Recordings tab</text>
-  <text x="918" y="306" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="14.5" fill="#cbd5e1">or double-click the viewer.</text>
-  <text x="918" y="342" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="14.5" fill="#94a3b8">Jump straight to motion</text>
-  <text x="918" y="364" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="14.5" fill="#94a3b8">and sound pins — never</text>
-  <text x="918" y="386" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="14.5" fill="#94a3b8">scrub empty hours again.</text>
-  <rect x="918" y="420" width="198" height="34" rx="10" fill="#2b1722"/>
-  <text x="1017" y="442" text-anchor="middle" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="12.5" font-weight="600" fill="#fda4af">Tamper-verified timeline</text>
+  <rect x="890" y="152" width="254" height="312" rx="22" fill="#FAF9F4" filter="url(#cardShadow)"/>
+  <path d="M918 152 H966 V216 L942 200 L918 216 Z" fill="#FF5B45"/>
+  <text x="942" y="191" text-anchor="middle" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="26" font-weight="800" fill="#FAF9F4">4</text>
+  <text x="918" y="268" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="27" font-weight="800" fill="#23262D">Hover &amp; Scrub</text>
+  <text x="918" y="308" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="19" font-weight="500" fill="#5E626B">Hover icon for event count</text>
+  <text x="918" y="336" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="19" font-weight="500" fill="#5E626B">&amp; instant photo scrub.</text>
+  <rect x="918" y="392" width="198" height="40" rx="20" fill="#EBF3FE"/>
+  <text x="1017" y="418" text-anchor="middle" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="17" font-weight="700" fill="#1D4ED8">Auto-Rebuilds Viewer</text>
 </svg>

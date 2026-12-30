@@ -1,93 +1,76 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="660" viewBox="0 0 1200 660" role="img" aria-label="Fast Security Footage Viewer and Recording Modes">
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="620" viewBox="0 0 1200 620" role="img" aria-label="Smooth Graphics Engine and Fast Footage Viewer">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#0b1220"/>
-      <stop offset="1" stop-color="#0e1a2f"/>
+    <linearGradient id="slateBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#565A65"/>
+      <stop offset="1" stop-color="#2B2E36"/>
     </linearGradient>
+    <filter id="cardShadow" x="-8%" y="-8%" width="116%" height="120%">
+      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#000000" flood-opacity="0.28"/>
+    </filter>
   </defs>
 
-  <rect width="1200" height="660" rx="24" fill="url(#bg)"/>
+  <rect width="1200" height="620" rx="28" fill="url(#slateBg)"/>
+  <rect x="2" y="2" width="1196" height="616" rx="26" fill="none" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5"/>
 
   <!-- Header -->
-  <text x="60" y="58" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="13" letter-spacing="2.5" fill="#64748b">FOOTAGE VIEWER &amp; RECORDING MODES</text>
-  <text x="60" y="102" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="34" font-weight="700" fill="#f1f5f9">Review Hours of Footage in Seconds</text>
-  <text x="60" y="132" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="15.5" fill="#94a3b8">One unified timeline for every night — click a pin to jump straight to what happened.</text>
+  <text x="56" y="76" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="46" font-weight="800" fill="#FAF9F4">Smooth Engine. Instant Scrubbing.</text>
+  <text x="56" y="114" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="21" font-weight="500" fill="#D5D7DD">Apple Silicon hardware encoding · Zero live-preview overhead · Memory-optimized</text>
 
-  <!-- Top Section: Fast Footage Viewer Mockup -->
-  <rect x="60" y="164" width="1080" height="236" rx="18" fill="#111c30" stroke="#22344f" stroke-width="1.5"/>
-  <text x="90" y="202" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="18" font-weight="700" fill="#f1f5f9">Fast Security Footage Viewer</text>
-  <text x="364" y="202" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="14" fill="#94a3b8">10h 14m recorded · 3 events · no unexpected gaps</text>
+  <!-- Top Warm-Paper Card: Fast Viewer Timeline -->
+  <rect x="56" y="148" width="1088" height="226" rx="24" fill="#FAF9F4" filter="url(#cardShadow)"/>
+  <text x="90" y="198" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="27" font-weight="800" fill="#23262D">Fast Footage Viewer</text>
+  <text x="380" y="198" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="19" font-weight="600" fill="#5E626B">Jump straight to events — skip quiet hours</text>
 
-  <!-- Control pills -->
-  <rect x="784" y="178" width="144" height="32" rx="16" fill="#0c2f22" stroke="#1d4d33"/>
-  <text x="856" y="199" text-anchor="middle" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="13" font-weight="600" fill="#6ee7b7">Activity Only (A)</text>
-
-  <rect x="942" y="178" width="168" height="32" rx="16" fill="#0c2a44" stroke="#1e4a70"/>
-  <text x="1026" y="199" text-anchor="middle" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="13" font-weight="600" fill="#7dd3fc">Skip Quiet Gaps (G)</text>
+  <!-- Pills -->
+  <rect x="780" y="168" width="160" height="40" rx="20" fill="#E6F7F0"/>
+  <text x="860" y="194" text-anchor="middle" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="17" font-weight="700" fill="#065F46">Activity Only</text>
+  <rect x="954" y="168" width="156" height="40" rx="20" fill="#EBF3FE"/>
+  <text x="1032" y="194" text-anchor="middle" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="17" font-weight="700" fill="#1D4ED8">Skip Gaps</text>
 
   <!-- Timeline Bar -->
-  <rect x="90" y="268" width="1020" height="26" rx="8" fill="#1e293b"/>
-  <!-- Recorded green blocks -->
-  <rect x="90" y="268" width="380" height="26" rx="8" fill="#10b981" fill-opacity="0.75"/>
-  <rect x="498" y="268" width="320" height="26" rx="4" fill="#10b981" fill-opacity="0.75"/>
-  <rect x="832" y="268" width="278" height="26" rx="8" fill="#10b981" fill-opacity="0.75"/>
-  <!-- Red gap block -->
-  <rect x="470" y="268" width="28" height="26" fill="#e11d48" fill-opacity="0.85"/>
+  <rect x="90" y="274" width="1020" height="30" rx="10" fill="#E5E1D8"/>
+  <rect x="90" y="274" width="390" height="30" rx="10" fill="#10B981"/>
+  <rect x="504" y="274" width="300" height="30" rx="4" fill="#10B981"/>
+  <rect x="818" y="274" width="292" height="30" rx="10" fill="#10B981"/>
+  <!-- Red gap -->
+  <rect x="480" y="274" width="24" height="30" fill="#FF5B45"/>
 
-  <!-- Event Pins above timeline -->
-  <!-- Pin 1: Sound -->
-  <circle cx="240" cy="242" r="10" fill="#fbbf24"/>
-  <line x1="240" y1="252" x2="240" y2="268" stroke="#fbbf24" stroke-width="2"/>
-  <text x="240" y="226" text-anchor="middle" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="12.5" font-weight="600" fill="#fde68a">Sound (11:18 PM)</text>
+  <!-- Big Event Pins -->
+  <circle cx="240" cy="244" r="12" fill="#F59E0B"/>
+  <line x1="240" y1="256" x2="240" y2="274" stroke="#F59E0B" stroke-width="3"/>
+  <text x="240" y="226" text-anchor="middle" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="17" font-weight="700" fill="#B45309">Sound 11:18 PM</text>
 
-  <!-- Pin 2: Gap -->
-  <text x="484" y="318" text-anchor="middle" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="12" font-weight="600" fill="#fda4af">Sleep Gap</text>
+  <circle cx="654" cy="244" r="12" fill="#FF5B45"/>
+  <line x1="654" y1="256" x2="654" y2="274" stroke="#FF5B45" stroke-width="3"/>
+  <text x="654" y="226" text-anchor="middle" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="17" font-weight="700" fill="#B91C1C">Person 3:42 AM</text>
 
-  <!-- Pin 3: Person -->
-  <circle cx="660" cy="242" r="10" fill="#fb7185"/>
-  <line x1="660" y1="252" x2="660" y2="268" stroke="#fb7185" stroke-width="2"/>
-  <text x="660" y="226" text-anchor="middle" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="12.5" font-weight="600" fill="#fda4af">Person + Motion (3:42 AM)</text>
+  <circle cx="964" cy="244" r="12" fill="#2563EB"/>
+  <line x1="964" y1="256" x2="964" y2="274" stroke="#2563EB" stroke-width="3"/>
+  <text x="964" y="226" text-anchor="middle" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="17" font-weight="700" fill="#1D4ED8">Motion 7:15 AM</text>
 
-  <!-- Pin 4: Motion -->
-  <circle cx="960" cy="242" r="10" fill="#38bdf8"/>
-  <line x1="960" y1="252" x2="960" y2="268" stroke="#38bdf8" stroke-width="2"/>
-  <text x="960" y="226" text-anchor="middle" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="12.5" font-weight="600" fill="#7dd3fc">Motion (7:15 AM)</text>
+  <text x="90" y="338" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="17" font-weight="600" fill="#5E626B">10:00 PM</text>
+  <text x="492" y="338" text-anchor="middle" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="16" font-weight="700" fill="#B91C1C">Sleep</text>
+  <text x="1110" y="338" text-anchor="end" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="17" font-weight="600" fill="#5E626B">8:00 AM</text>
 
-  <!-- Time labels -->
-  <text x="90" y="318" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="12.5" fill="#94a3b8">10:00 PM</text>
-  <text x="1110" y="318" text-anchor="end" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="12.5" fill="#94a3b8">8:00 AM</text>
-
-  <!-- Keyboard shortcuts strip -->
-  <rect x="90" y="340" width="1020" height="40" rx="10" fill="#0d1729"/>
-  <text x="600" y="365" text-anchor="middle" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="13.5" fill="#cbd5e1">
-    <tspan font-weight="700" fill="#7dd3fc">Space</tspan> Play/Pause   ·   <tspan font-weight="700" fill="#7dd3fc">← / →</tspan> Step 1s (Shift: 60s)   ·   <tspan font-weight="700" fill="#7dd3fc">↑ / ↓</tspan> Jump to Prev / Next Event   ·   <tspan font-weight="700" fill="#7dd3fc">A</tspan> Activity Only
-  </text>
-
-  <!-- Bottom Section: 3 Recording Modes -->
+  <!-- Bottom 3 Warm-Paper Efficiency Cards -->
   <!-- Card 1 -->
-  <rect x="60" y="424" width="344" height="196" rx="18" fill="#111c30" stroke="#22344f" stroke-width="1.5"/>
-  <rect x="86" y="446" width="126" height="24" rx="12" fill="#0c2f22"/>
-  <text x="149" y="462" text-anchor="middle" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="11.5" font-weight="700" fill="#6ee7b7">RECOMMENDED</text>
-  <text x="86" y="498" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="20" font-weight="700" fill="#f1f5f9">Event Clips</text>
-  <text x="86" y="528" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="14" fill="#cbd5e1">Records a 60-second video clip only</text>
-  <text x="86" y="550" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="14" fill="#cbd5e1">when a person, motion, or sound triggers.</text>
-  <text x="86" y="586" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="13" font-weight="600" fill="#6ee7b7">Best for: Dorms, apartments &amp; saving disk space</text>
+  <rect x="56" y="398" width="344" height="174" rx="22" fill="#FAF9F4" filter="url(#cardShadow)"/>
+  <path d="M84 398 H128 V438 L106 426 L84 438 Z" fill="#FF5B45"/>
+  <text x="148" y="446" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="25" font-weight="800" fill="#23262D">60 fps Smooth</text>
+  <text x="84" y="492" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="19" font-weight="500" fill="#5E626B">Native SwiftUI + VideoToolbox</text>
+  <text x="84" y="522" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="19" font-weight="500" fill="#5E626B">instant timeline &amp; hover scrub.</text>
 
   <!-- Card 2 -->
-  <rect x="428" y="424" width="344" height="196" rx="18" fill="#111c30" stroke="#22344f" stroke-width="1.5"/>
-  <rect x="454" y="446" width="106" height="24" rx="12" fill="#0c2a44"/>
-  <text x="507" y="462" text-anchor="middle" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="11.5" font-weight="700" fill="#7dd3fc">24/7 CAPTURE</text>
-  <text x="454" y="498" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="20" font-weight="700" fill="#f1f5f9">Continuous</text>
-  <text x="454" y="528" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="14" fill="#cbd5e1">Records non-stop like a dashcam so</text>
-  <text x="454" y="550" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="14" fill="#cbd5e1">every single second is saved to disk.</text>
-  <text x="454" y="586" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="13" font-weight="600" fill="#7dd3fc">Best for: Plugged-in Macs &amp; full coverage</text>
+  <rect x="428" y="398" width="344" height="174" rx="22" fill="#FAF9F4" filter="url(#cardShadow)"/>
+  <path d="M456 398 H500 V438 L478 426 L456 438 Z" fill="#10B981"/>
+  <text x="520" y="446" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="25" font-weight="800" fill="#23262D">Low Memory</text>
+  <text x="456" y="492" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="19" font-weight="500" fill="#5E626B">Zero live preview while armed.</text>
+  <text x="456" y="522" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="19" font-weight="500" fill="#5E626B">Streams straight to disk.</text>
 
   <!-- Card 3 -->
-  <rect x="796" y="424" width="344" height="196" rx="18" fill="#111c30" stroke="#22344f" stroke-width="1.5"/>
-  <rect x="822" y="446" width="136" height="24" rx="12" fill="#2a2113"/>
-  <text x="890" y="462" text-anchor="middle" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="11.5" font-weight="700" fill="#fde68a">5–7 DAYS BATTERY</text>
-  <text x="822" y="498" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="20" font-weight="700" fill="#f1f5f9">Extended Battery (CLI)</text>
-  <text x="822" y="528" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="14" fill="#cbd5e1">Camera stays off; mic listens 24/7 and</text>
-  <text x="822" y="550" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="14" fill="#cbd5e1">wakes the camera only on loud sounds.</text>
-  <text x="822" y="586" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="13" font-weight="600" fill="#fde68a">Best for: Unplugged multi-day travel</text>
+  <rect x="800" y="398" width="344" height="174" rx="22" fill="#FAF9F4" filter="url(#cardShadow)"/>
+  <path d="M828 398 H872 V438 L850 426 L828 438 Z" fill="#2563EB"/>
+  <text x="892" y="446" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="25" font-weight="800" fill="#23262D">All-Day Battery</text>
+  <text x="828" y="492" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="19" font-weight="500" fill="#5E626B">Screen sleeps at 1–2 fps.</text>
+  <text x="828" y="522" font-family="-apple-system,'Helvetica Neue',Arial,sans-serif" font-size="19" font-weight="500" fill="#5E626B">Up to 5–7 days in CLI mode.</text>
 </svg>
