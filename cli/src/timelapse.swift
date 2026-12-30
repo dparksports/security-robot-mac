@@ -873,6 +873,8 @@ while let arg = arguments.first {
         }
         graceSeconds = seconds
         arguments.removeFirst()
+    } else if arg == "--check-permissions" || arg == "--request-permissions" {
+        // Handled after signal setup below (exits without starting capture).
     } else if arg == "--help" || arg == "-h" {
         print("Usage: timelapse [--rotation SECONDS] [--grace SECONDS]\n"
             + "  Records continuously (1 frame/s + audio) into recordings/<day>/, one MOV per rotation.\n"
@@ -928,6 +930,23 @@ sigaction(SIGINT, &stopSigact, nil)
 sigaction(SIGTERM, &stopSigact, nil)
 sigaction(SIGHUP, &stopSigact, nil)
 signal(SIGPIPE, SIG_IGN)
+
+if CommandLine.arguments.contains("--check-permissions") {
+    let cam = AVCaptureDevice.authorizationStatus(for: .video)
+    let mic = AVCaptureDevice.authorizationStatus(for: .audio)
+    if cam == .authorized && mic == .authorized { exit(0) }
+    if cam == .notDetermined || mic == .notDetermined { exit(2) }
+    exit(1)
+}
+
+if CommandLine.arguments.contains("--request-permissions") {
+    AVCaptureDevice.requestAccess(for: .video) { videoGranted in
+        AVCaptureDevice.requestAccess(for: .audio) { audioGranted in
+            exit((videoGranted && audioGranted) ? 0 : 1)
+        }
+    }
+    dispatchMain()
+}
 
 AVCaptureDevice.requestAccess(for: .video) { videoGranted in
     guard videoGranted else {

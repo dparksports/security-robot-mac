@@ -445,6 +445,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
     let menu = NSMenu()
     var busy = false
     var lineItem: NSMenuItem!
+    var permItem: NSMenuItem!
     var viewerLine: NSMenuItem!
     var toggleItem: NSMenuItem!
     var autoArmItem: NSMenuItem!
@@ -460,6 +461,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
     }()
     private var viewerCheckAt = Date.distantPast
     private var viewerCheckUp = false
+    private var sensorsGranted = true
     private var unreviewedEvents: [EventPreview] = []
     private var eventsCheckedAt = Date.distantPast
     private let popover = NSPopover()
@@ -471,6 +473,9 @@ final class Delegate: NSObject, NSApplicationDelegate {
         let versionItem = NSMenuItem(title: "Version \(appVersion)", action: nil, keyEquivalent: "")
         versionItem.isEnabled = false
         lineItem = NSMenuItem(title: "Checking…", action: nil, keyEquivalent: "")
+        permItem = NSMenuItem(title: "⚠️ Grant Camera & Mic Access…", action: #selector(grantPermissions), keyEquivalent: "")
+        permItem.target = self
+        permItem.isHidden = true
         toggleItem = NSMenuItem(title: "Arm", action: #selector(toggle), keyEquivalent: "")
         toggleItem.target = self
         markReviewedItem = NSMenuItem(title: "Mark events reviewed", action: #selector(markReviewed), keyEquivalent: "")
@@ -486,7 +491,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
         rebuildItem.target = self
         let graceHeader = NSMenuItem(title: "Arming grace (applies next arm)", action: nil, keyEquivalent: "")
         graceHeader.isEnabled = false
-        var items: [NSMenuItem] = [lineItem, versionItem, NSMenuItem.separator(), toggleItem, markReviewedItem,
+        var items: [NSMenuItem] = [lineItem, versionItem, permItem, NSMenuItem.separator(), toggleItem, markReviewedItem,
                                    NSMenuItem.separator(), autoArmItem, autoDisarmItem, NSMenuItem.separator(),
                                    viewerLine, viewerToggleItem, rebuildItem, NSMenuItem.separator(), graceHeader]
         for (label, seconds) in graceChoices {
@@ -586,7 +591,41 @@ final class Delegate: NSObject, NSApplicationDelegate {
             self.refreshMenu()
         }
         refreshEvents(force: true)
+        checkPermissions()
         refreshMenu()
+    }
+
+    func checkPermissions() {
+        let bin = appRoot + "/timelapse"
+        guard fm.isExecutableFile(atPath: bin) else { return }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let rc = silent(bin, ["--check-permissions"])
+            DispatchQueue.main.async {
+                self?.sensorsGranted = (rc == 0)
+                self?.refreshMenu()
+            }
+        }
+    }
+
+    @objc func grantPermissions() {
+        let bin = appRoot + "/timelapse"
+        guard fm.isExecutableFile(atPath: bin) else {
+            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera") {
+                NSWorkspace.shared.open(url)
+            }
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let rc = silent(bin, ["--request-permissions"])
+            DispatchQueue.main.async {
+                self?.sensorsGranted = (rc == 0)
+                self?.refreshMenu()
+                if rc != 0,
+                   let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera") {
+                    NSWorkspace.shared.open(url)
+                }
+            }
+        }
     }
 
     func refreshEvents(force: Bool = false) {
@@ -629,6 +668,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
         item.button?.title = count > 0 ? "\(dot) \(count)" : dot
         lineItem.title = armed ? "Recording — armed" : "Not recording — disarmed"
         lineItem.isEnabled = false
+        permItem.isHidden = sensorsGranted
         toggleItem.title = armed ? "🔴 Disarm (Touch ID)" : "🟢 Arm"
         toggleItem.isEnabled = !busy
         markReviewedItem.isHidden = (count == 0)

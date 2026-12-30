@@ -62,7 +62,9 @@ swiftc -emit-object "$SRC_DIR/timelapse.swift" -o .itl.o \
   && clang .itl.o -o timelapse -Wl,-sectcreate,__TEXT,__info_plist,"$CLI_DIR/Info.plist" \
   && rm -f .itl.o \
   && echo "ok: timelapse builds" \
-  || echo "⚠️  timelapse build failed — see the message above."
+  && ./timelapse --request-permissions 2>/dev/null \
+  && echo "ok: camera & mic permissions granted" \
+  || echo "⚠️  timelapse build or permission grant incomplete — see above."
 swiftc "$SRC_DIR/security_auth.swift" -o security_auth 2>/dev/null && echo "ok: security_auth (Touch ID disarm)" \
     || echo "⚠️  security_auth build failed — ./disarm needs it."
 
