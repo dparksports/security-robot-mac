@@ -119,10 +119,10 @@ fi
 if command -v gh >/dev/null 2>&1; then
     if [ -n "${NOTES_FILE}" ] && [ -f "${NOTES_FILE}" ]; then
         # shellcheck disable=SC2086
-        gh release create "${TAG}" --title "${VERSION} — ${DESC}" --notes-file "${NOTES_FILE}" ${ASSET_ARGS}
+        gh release create "${TAG}" --title "${VERSION}" --notes-file "${NOTES_FILE}" ${ASSET_ARGS}
     else
         # shellcheck disable=SC2086
-        gh release create "${TAG}" --title "${VERSION} — ${DESC}" --notes "${DESC}" ${ASSET_ARGS}
+        gh release create "${TAG}" --title "${VERSION}" --notes "${DESC}" ${ASSET_ARGS}
     fi
 else
     echo "gh not found — tag ${TAG} pushed; publish release + artifacts manually:"

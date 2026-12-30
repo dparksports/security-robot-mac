@@ -127,6 +127,201 @@ func viewerEnabledSetting() -> Bool {
     (readSettings()["viewer_enabled"] as? NSNumber)?.boolValue ?? true
 }
 
+func autoArmOnLockSetting() -> Bool {
+    (readSettings()["auto_arm_on_lock"] as? NSNumber)?.boolValue ?? true
+}
+
+func autoDisarmOnUnlockSetting() -> Bool {
+    (readSettings()["auto_disarm_on_unlock"] as? NSNumber)?.boolValue ?? true
+}
+
+func lastReviewedTs() -> TimeInterval {
+    (readSettings()["last_reviewed_ts"] as? NSNumber)?.doubleValue ?? 0
+}
+
+func auditEvent(_ cmd: String, _ result: String) {
+    try? fm.createDirectory(atPath: domDir, withIntermediateDirectories: true)
+    let iso = ISO8601DateFormatter()
+    let user = NSUserName()
+    let entry: [String: String] = ["ts": iso.string(from: Date()), "cmd": cmd, "user": user, "result": result]
+    guard let data = try? JSONSerialization.data(withJSONObject: entry),
+          var line = String(data: data, encoding: .utf8) else { return }
+    line += "\n"
+    let path = domDir + "/audit.log"
+    if !fm.fileExists(atPath: path) { fm.createFile(atPath: path, contents: nil) }
+    if let fh = FileHandle(forWritingAtPath: path) {
+        fh.seekToEndOfFile()
+        fh.write(Data(line.utf8))
+        try? fh.close()
+    }
+}
+
+struct EventPreview {
+    let kind: String
+    let timestamp: Date
+    let thumbnailPath: String?
+}
+
+func loadUnreviewedEvents(since cutoff: TimeInterval) -> [EventPreview] {
+    var results: [EventPreview] = []
+    let iso = ISO8601DateFormatter()
+
+    // 1. SecurityRobotMac GUI app sessions (real-time person/motion/sound + thumbnails)
+    let appRecordings = home + "/Library/Application Support/SecurityRobotMac/Recordings"
+    if let sessions = try? fm.contentsOfDirectory(atPath: appRecordings) {
+        for s in sessions where s.hasPrefix("session-") {
+            let sDir = appRecordings + "/" + s
+            let jsonl = sDir + "/events.jsonl"
+            guard let text = try? String(contentsOfFile: jsonl, encoding: .utf8) else { continue }
+            for line in text.split(separator: "\n") {
+                guard let d = line.data(using: .utf8),
+                      let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+                      let kind = obj["kind"] as? String,
+                      let ts = (obj["timestamp"] as? NSNumber)?.doubleValue,
+                      ts > cutoff else { continue }
+                var thumbPath: String? = nil
+                if let thumb = obj["thumbnail"] as? String, !thumb.isEmpty {
+                    let candidate = sDir + "/thumbnails/" + thumb
+                    if fm.fileExists(atPath: candidate) { thumbPath = candidate }
+                }
+                results.append(EventPreview(kind: kind.capitalized,
+                                            timestamp: Date(timeIntervalSince1970: ts),
+                                            thumbnailPath: thumbPath))
+            }
+        }
+    }
+
+    // 2. CLI recordings/<day>/events.jsonl (motion/sound/person events if present)
+    let cliRecs = appRoot + "/recordings"
+    if let days = try? fm.contentsOfDirectory(atPath: cliRecs) {
+        for day in days {
+            let dDir = cliRecs + "/" + day
+            let jsonl = dDir + "/events.jsonl"
+            guard let text = try? String(contentsOfFile: jsonl, encoding: .utf8) else { continue }
+            for line in text.split(separator: "\n") {
+                guard let d = line.data(using: .utf8),
+                      let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+                      let ev = obj["event"] as? String,
+                      ev == "person" || ev == "motion" || ev == "sound",
+                      let tsStr = obj["ts"] as? String,
+                      let date = iso.date(from: tsStr),
+                      date.timeIntervalSince1970 > cutoff else { continue }
+                var thumbPath: String? = nil
+                if let file = obj["file"] as? String, file.hasSuffix(".jpg") {
+                    let candidate = dDir + "/" + file
+                    if fm.fileExists(atPath: candidate) { thumbPath = candidate }
+                }
+                results.append(EventPreview(kind: ev.capitalized, timestamp: date, thumbnailPath: thumbPath))
+            }
+        }
+    }
+
+    results.sort { $0.timestamp < $1.timestamp }
+    return results
+}
+
+final class EventPopoverController: NSViewController {
+    private let imageView = NSImageView()
+    private let captionLabel = NSTextField(labelWithString: "No events")
+    private let slider = NSSlider(value: 0, minValue: 0, maxValue: 0, target: nil, action: nil)
+    private let timeFmt: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "h:mm a"
+        return f
+    }()
+    var events: [EventPreview] = []
+    var onOpenViewer: (() -> Void)?
+    var onMarkReviewed: (() -> Void)?
+    var onMouseExit: (() -> Void)?
+
+    override func loadView() {
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: 236))
+        imageView.frame = NSRect(x: 12, y: 68, width: 256, height: 156)
+        imageView.imageScaling = .scaleProportionallyUpOrDown
+        imageView.wantsLayer = true
+        imageView.layer?.cornerRadius = 8
+        imageView.layer?.masksToBounds = true
+        imageView.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.35).cgColor
+        root.addSubview(imageView)
+
+        captionLabel.frame = NSRect(x: 12, y: 44, width: 256, height: 18)
+        captionLabel.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        captionLabel.alignment = .center
+        root.addSubview(captionLabel)
+
+        slider.frame = NSRect(x: 12, y: 26, width: 256, height: 16)
+        slider.target = self
+        slider.action = #selector(scrubbed)
+        slider.isContinuous = true
+        root.addSubview(slider)
+
+        let openBtn = NSButton(title: "Open viewer", target: self, action: #selector(openTapped))
+        openBtn.bezelStyle = .rounded
+        openBtn.controlSize = .small
+        openBtn.frame = NSRect(x: 12, y: 2, width: 120, height: 22)
+        root.addSubview(openBtn)
+
+        let clearBtn = NSButton(title: "Mark reviewed", target: self, action: #selector(clearTapped))
+        clearBtn.bezelStyle = .rounded
+        clearBtn.controlSize = .small
+        clearBtn.frame = NSRect(x: 148, y: 2, width: 120, height: 22)
+        root.addSubview(clearBtn)
+
+        self.view = root
+    }
+
+    func update(events: [EventPreview]) {
+        self.events = events
+        guard !events.isEmpty else {
+            imageView.image = nil
+            captionLabel.stringValue = "No new events"
+            slider.isEnabled = false
+            return
+        }
+        slider.isEnabled = events.count > 1
+        slider.minValue = 0
+        slider.maxValue = Double(max(0, events.count - 1))
+        slider.doubleValue = Double(events.count - 1)
+        showEvent(at: events.count - 1)
+    }
+
+    @objc private func scrubbed() {
+        let idx = max(0, min(events.count - 1, Int(round(slider.doubleValue))))
+        showEvent(at: idx)
+    }
+
+    private func showEvent(at idx: Int) {
+        guard idx >= 0 && idx < events.count else { return }
+        let ev = events[idx]
+        captionLabel.stringValue = "\(ev.kind) · \(timeFmt.string(from: ev.timestamp))  (\(idx + 1)/\(events.count))"
+        if let p = ev.thumbnailPath, let img = NSImage(contentsOfFile: p) {
+            imageView.image = img
+        } else {
+            imageView.image = nil
+        }
+    }
+
+    @objc private func openTapped() { onOpenViewer?() }
+    @objc private func clearTapped() { onMarkReviewed?() }
+}
+
+final class HoverTrackView: NSView {
+    var onEnter: (() -> Void)?
+    var onExit: (() -> Void)?
+    private var area: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let area = area { removeTrackingArea(area) }
+        let opts: NSTrackingArea.Options = [.mouseEnteredAndExited, .activeAlways, .inVisibleRect]
+        let a = NSTrackingArea(rect: bounds, options: opts, owner: self, userInfo: nil)
+        addTrackingArea(a)
+        area = a
+    }
+    override func mouseEntered(with event: NSEvent) { onEnter?() }
+    override func mouseExited(with event: NSEvent) { onExit?() }
+}
+
 extension DateFormatter {
     static let ymdHms: DateFormatter = {
         let f = DateFormatter()
@@ -252,6 +447,9 @@ final class Delegate: NSObject, NSApplicationDelegate {
     var lineItem: NSMenuItem!
     var viewerLine: NSMenuItem!
     var toggleItem: NSMenuItem!
+    var autoArmItem: NSMenuItem!
+    var autoDisarmItem: NSMenuItem!
+    var markReviewedItem: NSMenuItem!
     var viewerToggleItem: NSMenuItem!
     var rebuildItem: NSMenuItem!
     var graceItems: [NSMenuItem] = []
@@ -262,6 +460,11 @@ final class Delegate: NSObject, NSApplicationDelegate {
     }()
     private var viewerCheckAt = Date.distantPast
     private var viewerCheckUp = false
+    private var unreviewedEvents: [EventPreview] = []
+    private var eventsCheckedAt = Date.distantPast
+    private let popover = NSPopover()
+    private let popoverVC = EventPopoverController()
+    private var hoverTimer: Timer?
 
     func applicationDidFinishLaunching(_ note: Notification) {
         menu.autoenablesItems = false
@@ -270,6 +473,12 @@ final class Delegate: NSObject, NSApplicationDelegate {
         lineItem = NSMenuItem(title: "Checking…", action: nil, keyEquivalent: "")
         toggleItem = NSMenuItem(title: "Arm", action: #selector(toggle), keyEquivalent: "")
         toggleItem.target = self
+        markReviewedItem = NSMenuItem(title: "Mark events reviewed", action: #selector(markReviewed), keyEquivalent: "")
+        markReviewedItem.target = self
+        autoArmItem = NSMenuItem(title: "Auto-arm when Mac locks", action: #selector(toggleAutoArm), keyEquivalent: "")
+        autoArmItem.target = self
+        autoDisarmItem = NSMenuItem(title: "Auto-disarm when Mac unlocks", action: #selector(toggleAutoDisarm), keyEquivalent: "")
+        autoDisarmItem.target = self
         viewerLine = NSMenuItem(title: "Viewer — …", action: nil, keyEquivalent: "")
         viewerToggleItem = NSMenuItem(title: "Viewer: on/off", action: #selector(toggleViewer), keyEquivalent: "")
         viewerToggleItem.target = self
@@ -277,7 +486,8 @@ final class Delegate: NSObject, NSApplicationDelegate {
         rebuildItem.target = self
         let graceHeader = NSMenuItem(title: "Arming grace (applies next arm)", action: nil, keyEquivalent: "")
         graceHeader.isEnabled = false
-        var items: [NSMenuItem] = [lineItem, versionItem, NSMenuItem.separator(), toggleItem, NSMenuItem.separator(),
+        var items: [NSMenuItem] = [lineItem, versionItem, NSMenuItem.separator(), toggleItem, markReviewedItem,
+                                   NSMenuItem.separator(), autoArmItem, autoDisarmItem, NSMenuItem.separator(),
                                    viewerLine, viewerToggleItem, rebuildItem, NSMenuItem.separator(), graceHeader]
         for (label, seconds) in graceChoices {
             let mi = NSMenuItem(title: label, action: #selector(setGrace(_:)), keyEquivalent: "")
@@ -294,13 +504,76 @@ final class Delegate: NSObject, NSApplicationDelegate {
         items += [NSMenuItem.separator(), open, status, NSMenuItem.separator(), quit]
         menu.items = items
         item.menu = menu
-        item.button?.font = NSFont.systemFont(ofSize: 15)
+        item.button?.font = NSFont.systemFont(ofSize: 13)
+
+        // Hover preview popover for unreviewed event thumbnails.
+        popover.behavior = .transient
+        popover.contentViewController = popoverVC
+        popoverVC.onOpenViewer = { [weak self] in
+            self?.popover.performClose(nil)
+            self?.openViewer()
+        }
+        popoverVC.onMarkReviewed = { [weak self] in
+            self?.popover.performClose(nil)
+            self?.markReviewed()
+        }
+        if let btn = item.button {
+            let tracker = HoverTrackView(frame: btn.bounds)
+            tracker.autoresizingMask = [.width, .height]
+            tracker.onEnter = { [weak self] in
+                guard let self = self, !self.unreviewedEvents.isEmpty else { return }
+                self.hoverTimer?.invalidate()
+                self.hoverTimer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: false) { _ in
+                    guard let b = self.item.button, !self.popover.isShown else { return }
+                    self.popoverVC.update(events: self.unreviewedEvents)
+                    self.popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY)
+                }
+            }
+            tracker.onExit = { [weak self] in
+                self?.hoverTimer?.invalidate()
+            }
+            btn.addSubview(tracker)
+        }
+
+        // Auto-arm on screen lock & auto-disarm on screen unlock (both default ON).
+        let dnc = DistributedNotificationCenter.default()
+        dnc.addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
+            guard let self = self, autoArmOnLockSetting(), !self.armed() else { return }
+            auditEvent("arm", "auto_arm_on_lock")
+            if self.supervisor.ownsRecorder {
+                writeState(true)
+            } else {
+                DispatchQueue.global().async {
+                    _ = runWithOutput(self.scriptsRootLegacy + "/arm", [])
+                }
+            }
+            self.refreshMenu()
+        }
+        dnc.addObserver(forName: Notification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
+            guard let self = self, autoDisarmOnUnlockSetting(), self.armed() else { return }
+            auditEvent("disarm", "auto_disarm_on_unlock")
+            fm.createFile(atPath: appRoot + "/snapshot_request", contents: nil)
+            if self.supervisor.ownsRecorder {
+                writeState(false)
+            } else {
+                DispatchQueue.global().async {
+                    _ = runWithOutput(self.scriptsRootLegacy + "/disarm", [])
+                }
+            }
+            // Auto-rebuild the session viewer once the recorder finalizes its file.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                self?.supervisor.runDailyIfDue(force: true)
+            }
+            self.refreshEvents(force: true)
+            self.refreshMenu()
+        }
 
         // Supervisor tick: reconcile recorder/viewer + daily due-check.
         Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in
             self.supervisor.reconcile()
             self.supervisor.reconcileViewer()
             self.supervisor.runDailyIfDue()
+            self.refreshEvents()
             self.refreshMenu()
         }
         // Catch-up when the Mac wakes from sleep.
@@ -309,9 +582,24 @@ final class Delegate: NSObject, NSApplicationDelegate {
         ) { _ in
             self.supervisor.runDailyIfDue()
             self.supervisor.reconcile()
+            self.refreshEvents(force: true)
             self.refreshMenu()
         }
+        refreshEvents(force: true)
         refreshMenu()
+    }
+
+    func refreshEvents(force: Bool = false) {
+        if !force && Date().timeIntervalSince(eventsCheckedAt) < 10 { return }
+        eventsCheckedAt = Date()
+        let cutoff = lastReviewedTs()
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let evs = loadUnreviewedEvents(since: cutoff)
+            DispatchQueue.main.async {
+                self?.unreviewedEvents = evs
+                self?.refreshMenu()
+            }
+        }
     }
 
     func armed() -> Bool {
@@ -336,11 +624,17 @@ final class Delegate: NSObject, NSApplicationDelegate {
     func refreshMenu() {
         let armed = self.armed()
         let up = viewerUp()
-        item.button?.title = busy ? "🟡" : (armed ? "🟢" : "🔴")
+        let dot = busy ? "🟡" : (armed ? "🟢" : "🔴")
+        let count = unreviewedEvents.count
+        item.button?.title = count > 0 ? "\(dot) \(count)" : dot
         lineItem.title = armed ? "Recording — armed" : "Not recording — disarmed"
         lineItem.isEnabled = false
         toggleItem.title = armed ? "🔴 Disarm (Touch ID)" : "🟢 Arm"
         toggleItem.isEnabled = !busy
+        markReviewedItem.isHidden = (count == 0)
+        markReviewedItem.title = "Mark \(count) event\(count == 1 ? "" : "s") reviewed"
+        autoArmItem.state = autoArmOnLockSetting() ? .on : .off
+        autoDisarmItem.state = autoDisarmOnUnlockSetting() ? .on : .off
         viewerLine.title = up ? "Viewer — serving at :8766"
                               : (viewerEnabledSetting() ? "Viewer — starting…" : "Viewer — off")
         viewerToggleItem.title = viewerEnabledSetting() ? "Viewer: turn off" : "Viewer: turn on"
@@ -350,6 +644,22 @@ final class Delegate: NSObject, NSApplicationDelegate {
             mi.state = secs == grace ? .on : .off
         }
         menu.update()
+    }
+
+    @objc func toggleAutoArm() {
+        writeSetting("auto_arm_on_lock", !autoArmOnLockSetting())
+        refreshMenu()
+    }
+
+    @objc func toggleAutoDisarm() {
+        writeSetting("auto_disarm_on_unlock", !autoDisarmOnUnlockSetting())
+        refreshMenu()
+    }
+
+    @objc func markReviewed() {
+        writeSetting("last_reviewed_ts", Date().timeIntervalSince1970)
+        unreviewedEvents = []
+        refreshMenu()
     }
 
     @objc func toggle() {
@@ -385,6 +695,11 @@ final class Delegate: NSObject, NSApplicationDelegate {
                     alert.informativeText = err
                     alert.alertStyle = .warning
                     alert.runModal()
+                } else if wasArmed {
+                    // Auto-rebuild the session viewer after a successful disarm.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                        self?.supervisor.runDailyIfDue(force: true)
+                    }
                 }
             }
         }
