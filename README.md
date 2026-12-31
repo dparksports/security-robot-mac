@@ -12,6 +12,16 @@ Lock your Mac (`⌃⌘Q`) and walk away — Security Robot **auto-arms**, watche
 
 ---
 
+## Everyday Scenarios
+
+| Where | How It Protects You |
+|---|---|
+| **Dorm & Shared Apartment** | Know immediately if a roommate, guest, or maintenance enters your room while you're in class. No drilling or extra hardware. |
+| **Hotel & Travel** | Leave your MacBook on the desk with the screen asleep — get a photo pushed to your phone if anyone enters your room. |
+| **Home & Office** | Plug a USB webcam into a Mac mini or Mac Studio (or use an iMac) to watch your entryway, desk, or studio 24/7. |
+
+---
+
 ## Why Security Robot?
 
 - **Zero-Effort Lock & Unlock** — **Auto-arms** when you lock your Mac (`⌃⌘Q`) and **auto-disarms** when you unlock (both ON by default; toggle either off in the menu bar for manual mode).
@@ -36,8 +46,15 @@ Lock your Mac (`⌃⌘Q`) and walk away — Security Robot **auto-arms**, watche
 4. On first launch, the app **automatically installs/updates the 🟢/🔴 menu-bar helper** (showing its date version right in the menu) so you can control everything from the top bar.
 
 <details>
-<summary>Optional: Terminal install & checksum verification</summary>
+<summary>Optional: Homebrew 1-line install & Terminal checksum verification</summary>
 
+**Homebrew (installs & clears Gatekeeper automatically):**
+```bash
+brew tap dparksports/security-robot-mac https://github.com/dparksports/security-robot-mac
+brew install --cask security-robot-mac
+```
+
+**Manual Terminal install:**
 ```bash
 shasum -a 256 -c SHA256SUMS.txt
 unzip robot-mac-gui-v*-macos-arm64.zip
@@ -131,6 +148,12 @@ open SecurityRobotMac/build/SecurityRobotMac.app
 ```
 
 </details>
+
+---
+
+## Responsible & Private Use
+
+Security Robot is designed to help you protect **your own private space** (your dorm room, apartment, home, hotel room, or personal office). Please follow local laws and consent rules — especially regarding audio recording in shared spaces or workplaces.
 
 ---
 
