@@ -1,6 +1,6 @@
 cask "security-robot-mac" do
-  version "2026.12.30.2"
-  sha256 "17ad2c12c5a268859c8e13603939ec64573aad21a173e34e245ec8b2208f0620"
+  version "2027.01.01"
+  sha256 "4455069aa63ee83e76525d10e4fb89ebccfd65d534acff32dc3097fdb7ad4929"
 
   url "https://github.com/dparksports/security-robot-mac/releases/download/v#{version}/robot-mac-gui-v#{version}-macos-arm64.zip"
   name "Security Robot for Mac"
